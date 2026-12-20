@@ -12,6 +12,8 @@ Small GitHub Actions building blocks for keeping CI fast without letting red cod
   request running `mix deps.update` for the flagged packages only.
 - **`flaky-rerun`**, **`flaky-report`** and **`flaky-nightly`**: rerun an ExUnit leg's failed tests once,
   report and quarantine the tests that fail and then pass, and run the quarantined tests nightly.
+- **`main-red-issue`**: one open issue per workflow while it is red on the default branch, a tag or a schedule,
+  closed by the next green run.
 
 ```yaml
 uses: lukegalea/ci-kit/tree-dedupe@v1
@@ -22,6 +24,7 @@ uses: lukegalea/ci-kit/dep-bump/publish@v1
 uses: lukegalea/ci-kit/flaky-rerun@v1
 uses: lukegalea/ci-kit/flaky-report@v1
 uses: lukegalea/ci-kit/flaky-nightly@v1
+uses: lukegalea/ci-kit/main-red-issue@v1
 ```
 
 `v1` moves with compatible releases; pin a full tag (`v1.0.0`) or a commit SHA if you want it fixed.
@@ -443,6 +446,53 @@ jobs:
           command: mix test
 ```
 
+## main-red-issue
+
+A pull request shows its checks to the person who opened it. A push to the default branch, a tag or a scheduled
+run shows them to nobody: when it goes red, the first to notice is often the next pull request, days later. This
+action makes such a failure an issue, and only one: a red run opens it, or comments on the one already open; the
+next green run comments and closes it.
+
+| event | what it does |
+|---|---|
+| `push` to the default branch, `push` of a tag, `schedule`, `workflow_dispatch` on the default branch | red: open the issue, or comment on it; green: close it |
+| anything else (`pull_request`, `merge_group`, other branches) | nothing, and no API call beyond reading the default branch |
+
+There is one issue per repository and workflow file. It is found by a hidden marker in its body naming the file
+(`<!-- ci-kit/main-red-issue workflow=.github/workflows/ci.yml -->`), so renaming the issue or the workflow's
+`name:` does not lose it. In a called workflow the file is the caller's, so a reusable workflow's report lands on
+the workflow that runs it. The issue and each comment carry the run link and the jobs that failed. Two red runs
+finishing together can both open one; the later is closed as a duplicate of the earlier.
+
+Call it from the last job, which needs every other job, unless the run was cancelled:
+
+```yaml
+  main-red:
+    name: main red issue
+    needs: [gate]  # or every job, in a workflow without an aggregator
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write   # open, comment, close
+      actions: read   # list the failed jobs
+    steps:
+      - uses: lukegalea/ci-kit/main-red-issue@v1
+        with:
+          failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+```
+
+A job skipped because `tree-dedupe` found a green run of the same tree is not a failure, so a deduped run counts
+as green. Keep the reporting job out of the gate's `needs`: it reports the gate, it is not part of it.
+
+It never fails its job. An API error (most often a missing `issues: write`) is a warning annotation and a
+step-summary line, so a broken reporter cannot turn a green run red.
+
+| input | default | |
+|---|---|---|
+| `failed` | required | `'true'` when the run failed, `'false'` when it is green |
+| `github-token` | `github.token` | needs `issues: write`, and `actions: read` to list the failed jobs |
+| `label` | `main-red` | label of the issues (created when missing) |
+
 ## How this repository tests itself
 
 `.github/workflows/ci.yml` uses both parts on itself, with the gate pattern above:
@@ -462,7 +512,15 @@ jobs:
   against a stubbed `gh`; then the `flaky-rerun` action itself on both demo tests;
 - `fixture (...)`: the reusable workflow against the tiny Mix project in `test/fixture`, once with the fixed steps
   and Postgres, once with a `pre-ci-script`;
-- `gate`: the only required check.
+- `unit` also runs `main-red-issue/test/run.sh`: which events are watched, the workflow file and its marker, the
+  failed jobs across pages, and the script end to end against a stubbed `gh` (open with the marker, comment on the
+  open issue and leave other workflows' alone, close on green, close a duplicate, warn and touch nothing when the
+  API refuses);
+- `gate`: the only required check;
+- `main-red`: `main-red-issue` on this workflow's own pushes to `main`, tags and dispatches.
+
+`.github/workflows/main-red-issue-proof.yml` proves `main-red-issue` live: dispatch it on `main` with `fail`
+ticked and it opens an issue; dispatch it again without and the issue closes.
 
 ## Licence
 

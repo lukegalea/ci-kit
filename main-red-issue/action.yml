@@ -1,0 +1,31 @@
+name: main-red-issue
+description: >-
+  One open issue per workflow while it is red where no pull request shows it: a
+  push to the default branch, a tag, a schedule or a dispatch on the default
+  branch. A red run opens it (or comments) with the run link and the failed
+  jobs; the next green run closes it. Other events do nothing.
+author: Luke Galea
+
+inputs:
+  failed:
+    description: >-
+      'true' when the run failed, 'false' when it is green. Do not call the
+      action on a cancelled run.
+    required: true
+  github-token:
+    description: Token with issues write (and actions read, to list the failed jobs).
+    default: ${{ github.token }}
+  label:
+    description: Label of the issues.
+    default: main-red
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MRI_FAILED: ${{ inputs.failed }}
+        MRI_LABEL: ${{ inputs.label }}
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/main-red-issue.sh"'
