@@ -9,7 +9,9 @@
 # Steps: checkout, setup-beam, deps and _build cache, mix deps.get, then the
 # static checks (format, compile with warnings as errors, credo --strict when
 # credo is a dependency), then mix test, then the dependency audit (dep-audit:
-# a warning on a pull request, a failure on every other event). A repository
+# a warning on a pull request, a failure on every other event), then
+# main-red-issue (one issue while the job is red on the default branch, a tag
+# or a schedule; it needs the caller to grant issues: write). A repository
 # that keeps its static
 # checks in one script (so a pre-push hook and CI run the same list) passes
 # pre-ci-script, and that script runs instead of the fixed static steps.
@@ -60,9 +62,21 @@ on:
           the flagged version in), a failure on every other event.
         type: string
         default: auto
+      main-red-issue:
+        description: >-
+          Report this job through main-red-issue: on a push to the default
+          branch, a tag, a schedule or a dispatch on the default branch, a red
+          job opens or updates one issue for the calling workflow and a green
+          one closes it. Needs issues: write (and actions: read) from the
+          caller; without them it only warns. Set false when the calling
+          workflow has other jobs and reports itself.
+        type: boolean
+        default: true
 
-permissions:
-  contents: read
+# No permissions block: the job keeps what the caller grants. A called
+# workflow that asks for more than its caller grants fails to start, so asking
+# for issues: write here would break every caller that grants only
+# contents: read.
 
 jobs:
   check:
@@ -153,3 +167,10 @@ jobs:
           mode: ${{ inputs.audit-mode }}
           working-directory: ${{ inputs.working-directory }}
           comment: "false"
+
+      # Only on the runs nobody watches on a pull request; it never fails the job.
+      - if: ${{ !cancelled() && inputs.main-red-issue }}
+        name: Main red issue
+        uses: lukegalea/ci-kit/main-red-issue@ad4ea4a72fb6c3f5c316f525d1f2c31fc803ff3a  # v1.4.0
+        with:
+          failed: ${{ job.status != 'success' }}

@@ -202,9 +202,10 @@ One job: checkout, `erlef/setup-beam`, a `deps` and `_build` cache keyed on OTP,
 - `mix credo --strict` when credo is available in `MIX_ENV=test`,
 - `mix test`,
 - the dependency audit (`dep-audit`, below): a warning on a pull request, a failure on every other event. It runs
-  last and after a failure too, so a red run still says whether the lock has an advisory. It cannot comment on the
+  after a failure too, so a red run still says whether the lock has an advisory. It cannot comment on the
   pull request (a called workflow cannot ask for `pull-requests: write` without every caller granting it), so the
-  warning and the step summary carry it.
+  warning and the step summary carry it;
+- `main-red-issue` (below), unless `main-red-issue: false`.
 
 | input | default | |
 |---|---|---|
@@ -217,6 +218,16 @@ One job: checkout, `erlef/setup-beam`, a `deps` and `_build` cache keyed on OTP,
 | `working-directory` | `.` | the Mix project's directory |
 | `audit` | `true` | run the dependency audit |
 | `audit-mode` | `auto` | `dep-audit`'s mode |
+| `main-red-issue` | `true` | report the job through `main-red-issue` (below) on the default branch, tags and schedules |
+
+**`main-red-issue`.** The last step reports the job through `main-red-issue`: red on a push to the default
+branch, a tag, a schedule or a dispatch on the default branch opens (or updates) one issue for the calling
+workflow; the next green run closes it. Pull requests are left alone. Grant the calling job `issues: write` and
+`actions: read`; without them the step only warns. The workflow sets no permissions of its own, so the job has
+exactly what the caller grants (a called workflow that asked for `issues: write` would fail to start under a
+caller that grants less). If the calling workflow has other jobs, set `main-red-issue: false` and report the whole
+workflow from its last job instead: one workflow, one reporter, or a green job here would close the issue a red
+job elsewhere opened.
 
 **`pre-ci-script`.** If your repository keeps its static checks in one script so that a pre-push hook and CI run
 the same list (for example `scripts/pre-ci`), pass it here. CI then runs exactly what the hook runs, and the two
