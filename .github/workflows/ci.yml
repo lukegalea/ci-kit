@@ -47,6 +47,7 @@ jobs:
         run: >-
           shellcheck tree-dedupe/*.sh tree-dedupe/test/run.sh dep-audit/*.sh dep-audit/test/run.sh
           dep-bump/*.sh flaky/*.sh flaky/test/run.sh main-red-issue/*.sh main-red-issue/test/run.sh
+          push-gate/gate-pushed-commits push-gate/test/run.sh
           test/fixture/scripts/pre-ci
 
   unit:
@@ -58,6 +59,7 @@ jobs:
       - run: tree-dedupe/test/run.sh
       - run: dep-audit/test/run.sh
       - run: main-red-issue/test/run.sh
+      - run: push-gate/test/run.sh
 
   # dep-audit on a live audit: test/fixture-advisory locks decimal 3.2.0, which
   # has a published advisory. Advisory mode must pass (and, on a pull request,

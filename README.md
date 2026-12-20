@@ -14,6 +14,8 @@ Small GitHub Actions building blocks for keeping CI fast without letting red cod
   report and quarantine the tests that fail and then pass, and run the quarantined tests nightly.
 - **`main-red-issue`**: one open issue per workflow while it is red on the default branch, a tag or a schedule,
   closed by the next green run.
+- **`push-gate`**: a script for a pre-push hook that runs its check against exactly the commits a push sends,
+  in a temporary worktree when they are not the clean checked-out commit.
 
 ```yaml
 uses: lukegalea/ci-kit/tree-dedupe@v1
@@ -528,6 +530,39 @@ step-summary line, so a broken reporter cannot turn a green run red.
 | `github-token` | `github.token` | needs `issues: write`, and `actions: read` to list the failed jobs |
 | `label` | `main-red` | label of the issues (created when missing) |
 
+## push-gate
+
+A pre-push hook that runs its checks on the working tree checks the wrong thing whenever the working tree is not
+what is pushed: `git push origin other-branch`, a commit fetched into a branch that is not checked out, or a fix
+on disk over a broken commit. `push-gate/gate-pushed-commits` runs a check against exactly the commits a push
+sends.
+
+```bash
+# .githooks/pre-push
+exec scripts/gate-pushed-commits --stdin -- scripts/pre-ci --only push
+```
+
+For each distinct commit the push sends (a deleted ref is not checked):
+
+| the commit is | the check runs |
+|---|---|
+| HEAD, and `git status --porcelain` prints nothing | in place: the fast path, and the usual case |
+| anything else | in a temporary detached worktree of that commit, removed afterwards |
+
+A temporary worktree gets copies of the paths in `GATE_SEED` (default `deps _build`) from the checkout first, so
+dependencies are neither fetched nor compiled again. They are copies (`cp -a --reflink=auto`), not hardlinks:
+compilers rewrite files in place, and a hardlink would let the check rewrite the checkout's own build. The check
+runs at the top of the tree with HEAD at the pushed commit, so a check that skips steps by comparing HEAD with its
+merge base compares the pushed commit. Without `--stdin` it checks HEAD, for a run by hand.
+
+It is a plain script, not an action: copy it into the repository unchanged (the hook must work offline and run
+nothing fetched at push time), keep its version line, and fix it here. A pre-push hook managed by `pre-commit` or
+`prek` cannot use it: those run a pre-push hook once, for the first ref only, and do not pass the ref lines on, so
+the hook has to be a plain script that receives git's stdin.
+
+An Elixir build records its project directory, so the application itself compiles again in a temporary worktree
+(its dependencies do not). That is the price of checking a commit that is not checked out.
+
 ## How this repository tests itself
 
 `.github/workflows/ci.yml` uses both parts on itself, with the gate pattern above:
@@ -552,6 +587,10 @@ step-summary line, so a broken reporter cannot turn a green run red.
   failed jobs across pages, and the script end to end against a stubbed `gh` (open with the marker, comment on the
   open issue and leave other workflows' alone, close on green, close a duplicate, warn and touch nothing when the
   API refuses);
+- `unit` also runs `push-gate/test/run.sh`: real pushes to a bare remote through a hook that runs the script. A
+  clean HEAD runs in place; a broken branch that is not checked out, a broken commit fetched into a branch, and a
+  fix on disk over a broken commit are each refused from a seeded temporary worktree that is removed afterwards;
+  several refs check each commit once and fail on any; a deletion checks nothing; a hook's `GIT_DIR` does not leak;
 - `gate`: the only required check;
 - `main-red`: `main-red-issue` on this workflow's own pushes to `main`, tags and dispatches.
 

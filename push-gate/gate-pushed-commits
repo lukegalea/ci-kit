@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# gate-pushed-commits: run a check against exactly the commits a `git push`
+# sends, not against whatever the working tree holds.
+#
+# Usage:
+#   gate-pushed-commits [--stdin] -- <command> [args...]
+#
+#   --stdin   read git's pre-push lines from stdin, one per ref:
+#             <local ref> <local sha> <remote ref> <remote sha>
+#             (a pre-push hook passes its stdin through). Without it the
+#             commit checked is HEAD, for a run by hand before a push.
+#
+# Each distinct commit is checked once; a deleted ref is not checked.
+#
+#   - HEAD, with a clean working tree and index (`git status --porcelain`
+#     prints nothing, untracked files included): <command> runs in place.
+#     This is the fast path, and the usual case.
+#   - Anything else (another branch, a commit fetched into a ref that is not
+#     checked out, or HEAD with uncommitted edits): <command> runs in a
+#     temporary detached worktree of that commit, which is removed afterwards.
+#     The paths in GATE_SEED (default "deps _build") are copied into it first
+#     from this checkout (`cp -a --reflink=auto`), so dependencies need not
+#     be fetched or compiled again. A copy, not hardlinks: compilers rewrite
+#     files in place, and a hardlink would let the check rewrite this
+#     checkout's build.
+#
+# <command> runs at the top of the checked-out tree, where HEAD is the pushed
+# commit, so a check that compares HEAD with its merge base sees exactly what
+# is pushed.
+#
+# Exits 0 when every pushed commit passed, 1 when any failed, 2 on a usage
+# error.
+#
+# Environment:
+#   GATE_SEED     space-separated paths to copy into a temporary worktree
+#                 (default "deps _build"; empty copies nothing)
+#   GATE_LABEL    prefix for this script's own lines (default "pre-push gate")
+#
+# Source: https://github.com/lukegalea/ci-kit (push-gate/). Copy it into a
+# repository unchanged and keep the version line below; fix it upstream.
+# ci-kit push-gate v1
+
+set -euo pipefail
+
+label="${GATE_LABEL:-pre-push gate}"
+from_stdin=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stdin) from_stdin=true ;;
+    --) shift; break ;;
+    *) echo "$label: usage: gate-pushed-commits [--stdin] -- <command> [args...]" >&2; exit 2 ;;
+  esac
+  shift
+done
+[ $# -gt 0 ] || { echo "$label: usage: gate-pushed-commits [--stdin] -- <command> [args...]" >&2; exit 2; }
+
+# A hook runs with GIT_DIR and friends set for this checkout. Left in place,
+# they point every git call in the temporary worktree (and in the check) back
+# at this one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
+src="$(git rev-parse --show-toplevel)"
+cd "$src"
+
+shas=()
+refs=()
+add() { # sha ref
+  local s
+  for s in "${shas[@]+"${shas[@]}"}"; do [ "$s" = "$1" ] && return 0; done
+  shas+=("$1")
+  refs+=("$2")
+}
+
+if $from_stdin; then
+  while read -r local_ref local_sha _ _; do
+    case "$local_sha" in
+      "" | *[!0]*) [ -n "$local_sha" ] && add "$local_sha" "$local_ref" ;;
+      *) ;; # all zeros: a deletion, nothing to check
+    esac
+  done
+else
+  add "$(git rev-parse HEAD)" HEAD
+fi
+
+[ ${#shas[@]} -gt 0 ] || exit 0
+
+head="$(git rev-parse --verify -q HEAD || true)"
+clean=false
+[ -z "$(git status --porcelain)" ] && clean=true
+
+wt=""
+cleanup() {
+  if [ -n "$wt" ]; then
+    rm -rf "$wt"
+    git worktree prune
+    wt=""
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Runs the command against one commit; returns its status.
+check() { # sha ref
+  local sha="$1" ref="$2" status=0 p dest
+  shift 2
+  if [ "$sha" = "$head" ] && $clean; then
+    echo "$label: checking ${sha:0:12} ($ref) in place"
+    (cd "$src" && "$@") || status=$?
+    return "$status"
+  fi
+
+  if [ "$sha" = "$head" ]; then
+    echo "$label: checking ${sha:0:12} ($ref) in a temporary worktree: the working tree has uncommitted changes, which the push does not send"
+  else
+    echo "$label: checking ${sha:0:12} ($ref) in a temporary worktree: it is not the checked-out commit"
+  fi
+  wt="$(mktemp -d "${TMPDIR:-/tmp}/push-gate.XXXXXX")"
+  git -c core.hooksPath=/dev/null worktree add --quiet --detach "$wt" "$sha"
+  for p in ${GATE_SEED-deps _build}; do
+    [ -e "$src/$p" ] || continue
+    dest="$wt/$p"
+    mkdir -p "$(dirname "$dest")"
+    cp -a --reflink=auto "$src/$p" "$dest" 2>/dev/null || { rm -rf "$dest"; cp -a "$src/$p" "$dest"; }
+  done
+  (cd "$wt" && "$@") || status=$?
+  cleanup
+  return "$status"
+}
+
+failed=()
+for i in "${!shas[@]}"; do
+  check "${shas[$i]}" "${refs[$i]}" "$@" || failed+=("${shas[$i]:0:12} (${refs[$i]})")
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "$label: failed for ${failed[*]}" >&2
+  exit 1
+fi
