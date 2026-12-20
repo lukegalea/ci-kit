@@ -1,0 +1,1 @@
+{"id": 101, "status": "completed", "conclusion": "success", "path": ".github/workflows/ci.yml", "head_repository": {"full_name": "octo/widget"}, "html_url": "https://github.com/octo/widget/actions/runs/101", "event": "push"}

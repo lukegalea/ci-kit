@@ -1,0 +1,99 @@
+# This repository's own CI, built with its own parts: a route job running
+# tree-dedupe, the suites gated on it, and one aggregator job, `gate`, which is
+# the only required check.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.dedupe.outputs.skip }}
+      vouching-run: ${{ steps.dedupe.outputs.vouching-run }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: dedupe
+        uses: ./tree-dedupe
+        with:
+          jobs-required: lint, unit, fixture
+
+  lint:
+    needs: route
+    if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+      - name: yamllint
+        run: yamllint --strict .
+      - name: shellcheck
+        run: shellcheck tree-dedupe/*.sh tree-dedupe/test/run.sh test/fixture/scripts/pre-ci
+
+  unit:
+    needs: route
+    if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tree-dedupe/test/run.sh
+
+  fixture-default:
+    name: fixture (default steps, postgres)
+    needs: route
+    if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
+    uses: ./.github/workflows/elixir-lib.yml
+    with:
+      working-directory: test/fixture
+      postgres: true
+      extra-test-args: --include postgres
+
+  fixture-pre-ci:
+    name: fixture (pre-ci script)
+    needs: route
+    if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
+    uses: ./.github/workflows/elixir-lib.yml
+    with:
+      working-directory: test/fixture
+      pre-ci-script: scripts/pre-ci
+
+  # The one required check. A skipped required check counts as passed, so the
+  # suites are never required themselves: this job decides. It passes when the
+  # route job deduped the run (and nothing that ran failed), or when every
+  # suite succeeded. A failed or skipped suite on a run that did not dedupe
+  # fails it.
+  gate:
+    if: always()
+    needs: [route, lint, unit, fixture-default, fixture-pre-ci]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -c 'map_values(.result)' <<<"$NEEDS"
+          if jq -e '.route.result == "success" and .route.outputs.skip == "true"
+                    and (del(.route) | all(.[]; .result == "success" or .result == "skipped"))' <<<"$NEEDS" >/dev/null; then
+            echo "Deduped: $(jq -r '.route.outputs["vouching-run"]' <<<"$NEEDS") already tested this tree."
+            exit 0
+          fi
+          jq -e 'del(.route) | all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null || {
+            echo "A suite did not succeed."
+            exit 1
+          }
+          echo "Every suite succeeded."

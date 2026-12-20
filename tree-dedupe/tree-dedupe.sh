@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Decides whether this run may skip because a green run of the same workflow
+# already tested the same git tree. See README.md for the gate pattern.
+#
+# Fails open: any lookup error means skip=false, so the suites run.
+#
+# Inputs (environment): TD_TOKEN, TD_WORKFLOW, TD_JOBS_REQUIRED,
+# TD_MAX_CANDIDATES, TD_PATH, plus the runner's GITHUB_* variables.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib.sh
+. "$here/lib.sh"
+
+out() { echo "$1=$2" >>"$GITHUB_OUTPUT"; }
+
+skip=false
+vouching=""
+marker=""
+tree=""
+
+finish() {
+  local reason="$1"
+  out skip "$skip"
+  out reason "$reason"
+  out tree "$tree"
+  out vouching-run "$vouching"
+  out marker "$marker"
+  echo "tree-dedupe: skip=$skip: $reason"
+  {
+    echo "### tree-dedupe"
+    echo
+    echo "- skip: **$skip**"
+    echo "- tree: \`${tree:-unknown}\`"
+    echo "- why: $reason"
+    [ -n "$vouching" ] && echo "- vouching run: $vouching"
+  } >>"$GITHUB_STEP_SUMMARY"
+  exit 0
+}
+
+api() {
+  curl -fsSL \
+    -H "Authorization: Bearer $TD_TOKEN" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1"
+}
+
+wf="${TD_WORKFLOW:-}"
+[ -n "$wf" ] || wf="$(workflow_path "$GITHUB_WORKFLOW_REF" "$GITHUB_REPOSITORY")"
+
+if ! tree="$(git -C "${TD_PATH:-.}" rev-parse 'HEAD^{tree}' 2>/dev/null)"; then
+  tree=""
+  finish "no git checkout at ${TD_PATH:-.} to read the tree from; running in full"
+fi
+
+# From here on this run tests the tree in full unless a voucher turns up, so it
+# leaves a marker that a later run of the same tree can find.
+marker="$(marker_name "$wf" "$tree")"
+
+if ! why="$(event_may_skip "$GITHUB_EVENT_NAME" "$GITHUB_REF")"; then
+  finish "$why"
+fi
+
+if ! artifacts="$(api "actions/artifacts?name=$marker&per_page=100")"; then
+  finish "could not list earlier runs of this tree (API error); running in full"
+fi
+
+candidates="$(jq -r --arg self "$GITHUB_RUN_ID" \
+  '[.artifacts[].workflow_run.id | tostring | select(. != $self)] | unique | map(tonumber) | sort | reverse | .[]' \
+  <<<"$artifacts" | head -n "${TD_MAX_CANDIDATES:-10}")"
+
+if [ -z "$candidates" ]; then
+  finish "no earlier run of $wf tested tree $tree; running in full"
+fi
+
+reasons=""
+for id in $candidates; do
+  if ! run="$(api "actions/runs/$id")" || ! jobs="$(api "actions/runs/$id/jobs?filter=latest&per_page=100")"; then
+    reasons+=" run $id: lookup failed;"
+    continue
+  fi
+  verdict="$(vouch "$run" "$jobs" "${TD_JOBS_REQUIRED:-}" "$wf" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+  if [ "$verdict" = ok ]; then
+    skip=true
+    marker=""
+    vouching="$(jq -r .html_url <<<"$run")"
+    finish "run $id of $wf tested this tree and succeeded"
+  fi
+  reasons+=" run $id: $verdict;"
+done
+
+finish "earlier runs of this tree do not vouch for it:${reasons%;}; running in full"

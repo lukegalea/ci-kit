@@ -1,0 +1,129 @@
+# A lean CI job for an Elixir library: one toolchain, one job.
+#
+#   jobs:
+#     lib:
+#       uses: lukegalea/ci-kit/.github/workflows/elixir-lib.yml@v1
+#       with:
+#         postgres: true
+#
+# Steps: checkout, setup-beam, deps and _build cache, mix deps.get, then the
+# static checks (format, compile with warnings as errors, credo --strict when
+# credo is a dependency), then mix test. A repository that keeps its static
+# checks in one script (so a pre-push hook and CI run the same list) passes
+# pre-ci-script, and that script runs instead of the fixed static steps.
+name: elixir-lib
+
+on:
+  workflow_call:
+    inputs:
+      elixir-version:
+        description: Elixir version for erlef/setup-beam.
+        type: string
+        default: "1.20.4"
+      otp-version:
+        description: OTP version for erlef/setup-beam.
+        type: string
+        default: "27.3.4"
+      postgres:
+        description: Start a Postgres service on localhost:5432 (user and password postgres).
+        type: boolean
+        default: false
+      postgres-image:
+        description: Image for the Postgres service.
+        type: string
+        default: "postgres:17"
+      extra-test-args:
+        description: Extra arguments for mix test, such as --exclude slow.
+        type: string
+        default: ""
+      pre-ci-script:
+        description: >-
+          A script (path relative to working-directory) that runs the static
+          checks instead of the fixed format, compile and credo steps.
+        type: string
+        default: ""
+      working-directory:
+        description: Directory of the Mix project inside the repository.
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: lint and test
+    runs-on: ubuntu-latest
+    env:
+      MIX_ENV: test
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    services:
+      # An empty image means no service container: Postgres starts only when
+      # the caller asks for it.
+      postgres:
+        image: ${{ inputs.postgres && inputs.postgres-image || '' }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ inputs.elixir-version }}
+          otp-version: ${{ inputs.otp-version }}
+
+      # _build is only valid for the compiler that wrote it, so both versions
+      # ride the key.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ inputs.working-directory }}/deps
+            ${{ inputs.working-directory }}/_build
+          key: elixir-lib-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles(format('{0}/mix.lock', inputs.working-directory)) }}
+          restore-keys: |
+            elixir-lib-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
+
+      - run: mix deps.get
+
+      - if: inputs.pre-ci-script != ''
+        name: Static checks (${{ inputs.pre-ci-script }})
+        env:
+          PRE_CI_SCRIPT: ${{ inputs.pre-ci-script }}
+        run: '"./$PRE_CI_SCRIPT"'
+
+      - if: inputs.pre-ci-script == ''
+        run: mix format --check-formatted
+
+      - if: inputs.pre-ci-script == ''
+        run: mix compile --warnings-as-errors
+
+      - if: inputs.pre-ci-script == ''
+        name: mix credo --strict (when credo is a dependency)
+        run: |
+          if mix help credo >/dev/null 2>&1; then
+            mix credo --strict
+          else
+            echo "credo is not a dependency in MIX_ENV=$MIX_ENV; skipped"
+          fi
+
+      - name: mix test
+        env:
+          EXTRA_TEST_ARGS: ${{ inputs.extra-test-args }}
+        # Word splitting of the extra arguments is intended.
+        run: |
+          # shellcheck disable=SC2086
+          mix test $EXTRA_TEST_ARGS

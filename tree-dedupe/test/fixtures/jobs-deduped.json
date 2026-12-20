@@ -1,0 +1,6 @@
+{"total_count": 5, "jobs": [
+  {"name": "route", "conclusion": "success"},
+  {"name": "test (1)", "conclusion": "skipped"},
+  {"name": "test (2)", "conclusion": "skipped"},
+  {"name": "lint / format and compile", "conclusion": "skipped"},
+  {"name": "gate", "conclusion": "success"}]}
