@@ -76,3 +76,29 @@ vouch() {
          ] | first) // "ok"
       end'
 }
+
+# marker_ok MARKER_JSON TREE RUN_JSON
+# MARKER_JSON is the marker.json inside the vouching run's marker artifact;
+# RUN_JSON is the run (as for vouch). Prints "ok" when the marker says that this
+# run tested TREE, else the reason it does not. The artifact's name names a tree
+# too, but a name is only a label: the vouch rests on what the run wrote down.
+#
+# The marker must record TREE and this run's URL. A push run must also record
+# the commit the runs API says it ran (a pull request's run tests GitHub's merge
+# commit, which the API does not report, so there the tree is the only check).
+marker_ok() {
+  jq -nr \
+    --arg marker "$1" \
+    --arg tree "$2" \
+    --argjson run "$3" '
+    ($marker | try fromjson catch null) as $m
+    | if ($m | type) != "object" then "its marker is not a JSON object"
+      elif ($m.tree // "") != $tree then "its marker records tree \($m.tree // "none"), not \($tree)"
+      elif (($m.run // "") | endswith("/actions/runs/\($run.id)")) | not then
+        "its marker was written by \($m.run // "no run"), not run \($run.id)"
+      elif ($m.event // "") != ($run.event // "") then
+        "its marker records event \($m.event // "none"), but the run is a \($run.event // "unknown") run"
+      elif $run.event == "push" and ($m.sha // "") != ($run.head_sha // "") then
+        "its marker records commit \($m.sha // "none"), but the run tested \($run.head_sha // "an unknown commit")"
+      else "ok" end'
+}

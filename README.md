@@ -39,8 +39,9 @@ files. `tree-dedupe` finds the earlier green run and lets the later one skip.
 2. **Tree.** It reads `git rev-parse HEAD^{tree}` from your checkout. For a pull request that is the tree of the
    merge commit GitHub tests, not of the pull request's head.
 3. **Marker.** Every run that does not skip uploads a tiny artifact named after the workflow and the tree it
-   tested. A run that skips uploads nothing, so a skipped run can never vouch for a later one: no chains of runs
-   vouching for each other with nothing underneath.
+   tested. Inside, `marker.json` records the tree and commit of the checkout, the event and the run's URL. A run
+   that skips uploads nothing, so a skipped run can never vouch for a later one: no chains of runs vouching for
+   each other with nothing underneath.
 4. **Vouching run.** It looks up the marker artifacts for its tree (newest first, `max-candidates` of them) and
    accepts the first run that
    - is not this run,
@@ -48,7 +49,10 @@ files. `tree-dedupe` finds the earlier green run and lets the later one skip.
    - is a run of the same workflow file,
    - ran in this repository (a fork's pull-request run never vouches), and
    - has every job named in `jobs-required` present and successful (all of a matrix's legs, all of a called
-     reusable workflow's jobs).
+     reusable workflow's jobs), and
+   - wrote a marker, read from inside the artifact, that records this tree, that run's URL and that run's event,
+     and, for a push run, the commit the runs API says the run tested. The artifact's name is only a lookup key: a
+     marker whose contents disagree, or that cannot be read, does not vouch, and the next candidate is tried.
 5. **Fails open.** No checkout, an API error, or no vouching run: `skip=false`, and everything runs.
 
 It writes the decision, the tree and the vouching run's URL to the job's step summary.
@@ -56,6 +60,11 @@ It writes the decision, the tree and the vouching run's URL to the job's step su
 Why markers and not `head_commit.tree_id` from the runs API: for a pull request the runs API reports the head
 commit, but the run tested the merge commit, whose tree is different whenever the base branch has moved. Only the
 run itself knows the tree it tested, so it records it.
+
+**The marker speaks for the route job's checkout.** It records the tree that the job running this action checked
+out. If another job in the workflow checks out something else (a pull request's head instead of its merge commit,
+say), the marker does not describe what that job tested: either check out the same ref everywhere, or do not run
+the action (and so leave no marker) on a run whose jobs tested different trees.
 
 ### Inputs and outputs
 
@@ -451,7 +460,8 @@ jobs:
 - `unit`: `tree-dedupe/test/run.sh`, which checks the decision functions against fixtures and runs the action's
   script end to end against a stubbed API: skip on a green tree, no skip on a new tree, no skip on a tag,
   `merge_group`, `schedule` or `workflow_dispatch`, no skip when the only earlier run was itself deduped, a failed
-  or in-progress or fork run never vouching, failing open on an API error;
+  or in-progress or fork run never vouching, a marker whose contents name another tree, run, event or commit (or
+  cannot be read, or has expired) never vouching, failing open on an API error;
 - `unit` also runs `dep-audit/test/run.sh`: the mode for each event, both report formats, what a pull request
   brings in, the comment found again by its marker, and `dep-bump` updating only the flagged packages;
 - `dep-audit (live advisory)`: a real `mix hex.audit` on `test/fixture-advisory`, which locks a package with a
