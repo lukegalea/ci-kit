@@ -76,7 +76,12 @@ fi
 
 reasons=""
 for id in $candidates; do
-  if ! run="$(api "actions/runs/$id")" || ! jobs="$(api "actions/runs/$id/jobs?filter=latest&per_page=100")"; then
+  # Only the fields vouch reads: a full jobs response (every step of every job)
+  # passes 128 KiB on a workflow with a few dozen jobs, and one argument that
+  # long is more than the kernel lets jq take.
+  if ! run="$(api "actions/runs/$id" |
+    jq -c '{id, status, conclusion, path, html_url, head_repository: {full_name: .head_repository.full_name}}')" ||
+    ! jobs="$(api "actions/runs/$id/jobs?filter=latest&per_page=100" | jq -c '{jobs: [.jobs[] | {name, conclusion}]}')"; then
     reasons+=" run $id: lookup failed;"
     continue
   fi

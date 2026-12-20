@@ -153,6 +153,15 @@ else
   pass "e2e: tag run makes no API call"
 fi
 
+# A jobs response past the kernel's 128 KiB limit on one argument: 60 jobs of
+# 40 steps each, as a large workflow's run returns.
+jq '.jobs |= (. + [range(60) as $i | {name: "pad \($i)", conclusion: "success",
+  steps: [range(40) as $j | {name: ("step \($j) " + ("x" * 60)), conclusion: "success", number: $j}]}])' \
+  "$fx/jobs-green.json" >"$fx/jobs-large.json"
+trap 'rm -rf "$work" "$fx/jobs-large.json"' EXIT
+scenario large-jobs push refs/heads/main test 101:green:large
+expect "e2e: a jobs response over 128 KiB still vouches" true "$(output large-jobs skip)"
+
 scenario chain push refs/heads/main test 101:green:deduped
 expect "e2e: only a deduped run of the tree -> no skip" false "$(output chain skip)"
 
