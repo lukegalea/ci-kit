@@ -1,0 +1,42 @@
+# A live proof of main-red-issue. Dispatch it on main with `fail` ticked: the
+# suite fails and the report job opens an issue (label main-red). Dispatch it
+# again without `fail`: the suite passes and the issue closes.
+name: main-red-issue proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      fail:
+        description: Make the suite fail.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          FAIL: ${{ inputs.fail }}
+        run: |
+          if [ "$FAIL" = true ]; then
+            echo "Failing on purpose."
+            exit 1
+          fi
+          echo "Green."
+
+  report:
+    needs: suite
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./main-red-issue
+        with:
+          failed: ${{ needs.suite.result != 'success' }}
