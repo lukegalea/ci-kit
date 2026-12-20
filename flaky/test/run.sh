@@ -107,6 +107,7 @@ cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 # Records every call; answers the few reads report.sh makes.
 echo "$*" >>"$GH_STUB_LOG"
+[ "${GH_TOKEN:-}" = bad ] && exit 1
 case "$*" in
   "api repos/o/r --jq .default_branch") echo main ;;
   "issue list"*) echo '[{"number":4,"title":"Flaky test: a_test.exs: test old","url":"https://x/issues/4"}]' ;;
@@ -155,6 +156,14 @@ expect "no pull request allowed: report still exits 0" 0 "$?"
 expect "the list is still written" 1 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
 expect "it warns with a compare link" 1 "$(grep -c '^::warning::Could not open the quarantine pull request.*compare/main...flaky-quarantine' "$tmp/report.log")"
 expect "no auto-merge without a pull request" 0 "$(grep -c '^pr merge' "$tmp/gh.log")"
+
+# A refused pr-token falls back to the issues token, with a warning.
+: >"$tmp/gh.log"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=bad \
+  "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "a refused pr-token: report still exits 0" 0 "$?"
+expect "it warns that the token was refused" 1 "$(grep -c '^::warning::pr-token was refused' "$tmp/report.log")"
+expect "the list is written with the issues token" 1 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; fi

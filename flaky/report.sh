@@ -43,6 +43,13 @@ fi
 awk -F '\t' '!seen[$1 FS $3]++' "$work/all.tsv" >"$work/tests.tsv"
 base="${FLAKY_BASE:-$(gh api "repos/$GH_REPO" --jq .default_branch)}"
 
+# A pr-token that is refused (expired, revoked) falls back to the issues token,
+# with a warning, rather than losing the quarantine.
+if [ "$pr_token" != "$GH_TOKEN" ] && ! GH_TOKEN="$pr_token" gh api "repos/$GH_REPO" --silent >/dev/null 2>&1; then
+  echo "::warning::pr-token was refused (expired or revoked?), so github-token writes the quarantine branch and pull request. A pull request opened with GITHUB_TOKEN starts no workflows: close and reopen it, or push to it, to run its checks. Renew the token."
+  pr_token="$GH_TOKEN"
+fi
+
 # The list as it is on a ref; empty when the file does not exist there.
 list_at() {
   GH_TOKEN="$pr_token" gh api "repos/$GH_REPO/contents/$list?ref=$1" --jq .content 2>/dev/null | base64 -d 2>/dev/null || true
