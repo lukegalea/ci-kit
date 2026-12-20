@@ -9,4 +9,8 @@ flaky =
 
 # Tests that need the Postgres service run only with --include postgres; the
 # flaky demos only when asked for by tag.
-ExUnit.start(exclude: [:postgres, :flaky_demo_flaky, :flaky_demo_failing, :flaky_demo_leak, :flaky_demo_twin] ++ flaky)
+ExUnit.start(
+  exclude:
+    [:postgres, :flaky_demo_flaky, :flaky_demo_failing, :flaky_demo_leak, :flaky_demo_twin] ++
+      flaky
+)
