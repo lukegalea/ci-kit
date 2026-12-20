@@ -1,23 +1,32 @@
 #!/usr/bin/env bash
-# Files the flakes that flaky-rerun found: one issue per test (opened, or
-# commented on when it flakes again), then one pull request per repository
-# that adds the tests to the quarantine list.
+# Files the flakes that flaky-rerun found, from a merge-queue run or a push to
+# the default branch: one issue per test (opened, or commented on when it
+# flakes again), then one pull request per repository that adds the tests to
+# the quarantine list. A person reviews and merges that pull request; it is
+# never merged automatically.
+#
+# Any other run (a pull request, a push to another branch) files nothing: on a
+# pull request it keeps one comment listing the flakes, since a flake there may
+# be a race that pull request brings in, and must not quarantine a test on the
+# default branch before, or without, it merging.
 #
 # Environment:
 #   FLAKY_DIR          directory holding the legs' flakes.tsv files (searched recursively)
 #   GH_REPO            owner/name
-#   GH_TOKEN           token for issues (issues: write)
+#   GH_TOKEN           token for issues and the pull request comment (issues and pull-requests: write)
 #   FLAKY_PR_TOKEN     token for the branch and the pull request (contents and pull-requests: write).
 #                      A pull request opened with the workflow's GITHUB_TOKEN starts no workflows,
-#                      so its required checks never report; use a bot's token, or set FLAKY_DISPATCH.
+#                      so its required checks never report: use a bot's token, or set FLAKY_DISPATCH.
+#                      When neither works the step fails, naming FLAKY_PR_TOKEN_SECRET.
+#   FLAKY_PR_TOKEN_SECRET  the name of the secret passed as pr-token, for that message
 #   FLAKY_LIST         quarantine list path in the repository (default test/flaky_tests.tsv)
 #   FLAKY_LABEL_NAME   issue label (default flaky-test)
 #   FLAKY_BRANCH       branch of the quarantine pull request (default flaky-quarantine)
 #   FLAKY_BASE         base branch (default: the repository's default branch)
 #   FLAKY_PR_TITLE     title of the pull request (default "test: quarantine flaky tests")
-#   FLAKY_AUTO_MERGE   'true' to arm auto-merge (squash) on the pull request
 #   FLAKY_DISPATCH     a workflow file to dispatch on the branch after each update, so the
 #                      pull request gets its checks when its token cannot trigger them
+#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_EVENT_PATH  which run this is (set by Actions)
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +40,7 @@ branch="${FLAKY_BRANCH:-flaky-quarantine}"
 pr_token="${FLAKY_PR_TOKEN:-$GH_TOKEN}"
 pr_title="${FLAKY_PR_TITLE:-test: quarantine flaky tests}"
 today="$(date -u +%Y-%m-%d)"
+failed=false
 work="$(mktemp -d)"
 summary() { cat >>"${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 
@@ -43,11 +53,63 @@ fi
 awk -F '\t' '!seen[$1 FS $3]++' "$work/all.tsv" >"$work/tests.tsv"
 base="${FLAKY_BASE:-$(gh api "repos/$GH_REPO" --jq .default_branch)}"
 
-# A pr-token that is refused (expired, revoked) falls back to the issues token,
-# with a warning, rather than losing the quarantine.
-if [ "$pr_token" != "$GH_TOKEN" ] && ! GH_TOKEN="$pr_token" gh api "repos/$GH_REPO" --silent >/dev/null 2>&1; then
-  echo "::warning::pr-token was refused (expired or revoked?), so github-token writes the quarantine branch and pull request. A pull request opened with GITHUB_TOKEN starts no workflows: close and reopen it, or push to it, to run its checks. Renew the token."
+# --- not a filing run: one comment on the pull request, nothing filed ---------
+event="${GITHUB_EVENT_NAME:-}"
+files=false
+case "$event" in
+  merge_group) files=true ;;
+  push) [ "${GITHUB_REF:-}" = "refs/heads/$base" ] && files=true ;;
+esac
+if [ "$files" != true ]; then
+  run_link="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${GITHUB_RUN_ID:-}"
+  rows="$(while IFS=$'\t' read -r file _module name leg _url; do echo "- \`$file\`: $(md_cell "$name") ($leg, $run_link)"; done <"$work/tests.tsv")"
+  {
+    echo "### Flaky tests (not filed)"
+    echo
+    echo "This is a \`${event:-local}\` run, so nothing is filed: only merge-queue runs and pushes to \`$base\` file flakes."
+    echo
+    echo "$rows"
+  } | summary
+  number=""
+  [ -z "${GITHUB_EVENT_PATH:-}" ] || number="$(jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+  if [ -z "$number" ]; then
+    echo "Not a filing run ($event); flakes are in the step summary."
+    exit 0
+  fi
+  marker="<!-- flaky-report -->"
+  existing="$(gh api --paginate "repos/$GH_REPO/issues/$number/comments" \
+    --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$existing" ]; then
+    previous="$(gh api "repos/$GH_REPO/issues/comments/$existing" --jq .body 2>/dev/null || true)"
+    body="$previous"$'\n'"$rows"
+  else
+    body="$marker
+**Flaky tests in this pull request's runs.** Each failed, then passed when its whole leg was rerun with the same seed, so the run stayed green. Nothing is filed from a pull request. If one comes from this change (a race it adds), fix it here. If not, the merge queue or \`$base\` files it when it flakes there.
+
+$rows"
+  fi
+  if [ -n "$existing" ]; then
+    gh api -X PATCH "repos/$GH_REPO/issues/comments/$existing" -f body="$body" --silent ||
+      echo "::warning::Could not update the flaky-test comment on #$number (a read-only token?)."
+  else
+    gh api "repos/$GH_REPO/issues/$number/comments" -f body="$body" --silent ||
+      echo "::warning::Could not comment on #$number (a read-only token: Dependabot or a fork). The flakes are in the step summary and annotations."
+  fi
+  exit 0
+fi
+
+# A pr-token that is empty or refused (missing, expired, revoked) falls back to
+# the issues token rather than losing the quarantine, and the step fails at the
+# end: a pull request opened with GITHUB_TOKEN starts no workflows.
+secret="${FLAKY_PR_TOKEN_SECRET:-the secret passed as pr-token}"
+token_problem=""
+if [ -z "${FLAKY_PR_TOKEN:-}" ]; then
+  token_problem="pr-token is empty: $secret is missing or not readable by this run"
+elif [ "$pr_token" != "$GH_TOKEN" ] && ! GH_TOKEN="$pr_token" gh api "repos/$GH_REPO" --silent >/dev/null 2>&1; then
+  token_problem="pr-token was refused: $secret is expired, revoked or not a token"
   pr_token="$GH_TOKEN"
+elif [ "$pr_token" = "$GH_TOKEN" ]; then
+  token_problem="pr-token is the workflow's own token"
 fi
 
 # The list as it is on a ref; empty when the file does not exist there.
@@ -70,16 +132,16 @@ while IFS=$'\t' read -r file module name leg run_url; do
     note=$'\n\n'"It is already in \`$list\` on \`$base\`, yet it ran: check that the test helper excludes the list's tests."
   fi
   if [ -n "$url" ]; then
-    gh issue comment "$url" --body "Flaked again in $run_url ($leg): failed, then passed when rerun.$note" >/dev/null
+    gh issue comment "$url" --body "Flaked again in $run_url ($leg): failed, then passed when the whole leg was rerun with the same seed.$note" >/dev/null
     echo "commented on $url"
   else
     body="$(
       cat <<EOF
-\`$name\` (\`$module\`, in \`$file\`) failed and then passed when rerun alone, in $run_url ($leg). It is flaky.
+\`$name\` (\`$module\`, in \`$file\`) failed and then passed when its whole leg was rerun with the same seed, in $run_url ($leg). It is flaky.
 
 What happens now:
-- A pull request adds it to \`$list\`. Once merged, the test helper excludes it from every run, so it cannot fail one.
-- A nightly job runs the quarantined tests and comments here on each run. A run of green nights suggests it may be fixed.
+- A pull request adds it to \`$list\`. A person reviews and merges it; once merged, the test helper excludes it from every run, so it cannot fail one.
+- A nightly job runs it in its whole file under several seeds and comments here. If it fails every time it is broken, not flaky, and the nightly goes red. Passing nights are not a fix: release it once the cause is found and fixed.
 
 To release it: fix the test, delete its line from \`$list\`, and close this issue.$note
 EOF
@@ -129,7 +191,9 @@ if [ "$added" -gt 0 ]; then
   if [ -z "$pr" ]; then
     body="$(
       cat <<EOF
-Adds tests to \`$list\`, the quarantine list. Each failed in CI and then passed when rerun alone, so it is flaky; each has an issue. Once this merges, the test helper excludes them from every run and the nightly job runs them.
+Adds tests to \`$list\`, the quarantine list. Each failed in a merge-queue or default-branch run and then passed when its whole leg was rerun with the same seed, so it is flaky; each has an issue. Once this merges, the test helper excludes them from every run and the nightly job runs them.
+
+Read each failure before you merge: quarantining a test that is broken, not flaky, hides a real failure. This pull request is never merged automatically.
 
 $(while IFS=$'\t' read -r file name url; do echo "- \`$file\`: $(md_cell "$name") ($url)"; done <"$work/filed.tsv")
 
@@ -144,18 +208,22 @@ EOF
       # opens the pull request from it.
       pr=""
       compare="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/compare/$base...$branch?expand=1"
-      echo "::warning::Could not open the quarantine pull request (pass a pr-token that may, or allow GitHub Actions to create pull requests). The branch $branch has the entries: $compare"
+      echo "::error::Could not open the quarantine pull request (pass a pr-token that may, or allow GitHub Actions to create pull requests). The branch $branch has the entries: $compare"
       echo "Open the quarantine pull request by hand: $compare" | summary
+      failed=true
     fi
   else
     gh pr comment "$pr" --body "Added $added more flaky test(s) from ${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${GITHUB_RUN_ID:-}." >/dev/null
     echo "updated $pr"
   fi
-  if [ -n "$pr" ] && [ "${FLAKY_AUTO_MERGE:-false}" = "true" ]; then
-    gh pr merge "$pr" --auto --squash || echo "::warning::Could not arm auto-merge on $pr."
-  fi
   if [ -n "$pr" ] && [ -n "${FLAKY_DISPATCH:-}" ]; then
-    gh workflow run "$FLAKY_DISPATCH" --ref "$branch" || echo "::warning::Could not dispatch $FLAKY_DISPATCH on $branch."
+    if ! gh workflow run "$FLAKY_DISPATCH" --ref "$branch"; then
+      echo "::error::Could not dispatch $FLAKY_DISPATCH on $branch, so $pr has no checks."
+      failed=true
+    fi
+  elif [ -n "$pr" ] && [ -n "$token_problem" ]; then
+    echo "::error::$token_problem, so $pr was written with GITHUB_TOKEN and no workflow starts on it: its checks never report. Set $secret to a bot token that may write contents and pull requests, or set dispatch-workflow. Until then, close and reopen $pr to run its checks."
+    failed=true
   fi
 fi
 
@@ -166,3 +234,4 @@ fi
   echo
   if [ "$added" -gt 0 ]; then echo "Quarantine pull request: $pr"; else echo "Already in the quarantine pull request or list: ${pr:-none open}"; fi
 } | summary
+[ "$failed" != true ] || exit 1

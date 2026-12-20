@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Runs an ExUnit test command; when it fails, reruns only the tests that failed
-# (`<command> --failed`) once. A test that failed and then passed is a flake:
-# it is written to flakes.tsv, annotated and listed in the step summary, and
-# the step passes. A rerun that fails, or a failure that is not a list of
-# failed tests (the suite did not load, the command crashed, too many tests
-# failed), keeps the step red.
+# Runs an ExUnit test command; when it fails, reruns the whole command once
+# with the same seed (`<command> --seed <n>`): the same files, the same order,
+# the same load. A test that failed and then passed in that identical rerun is
+# a flake: it is written to flakes.tsv, annotated and listed in the step
+# summary, and the step passes. Anything else keeps the step red: a rerun that
+# fails (a test that fails only with the rest of the leg fails again here), a
+# failure that is not a list of failed tests (the suite did not load, the
+# command crashed), too many failed tests, or a rerun that ran fewer tests.
 #
 # Environment:
-#   FLAKY_COMMAND    the test command, evaluated by bash; `--failed` is appended for the rerun
+#   FLAKY_COMMAND    the test command, evaluated by bash; `--seed <n>` is appended for the rerun
 #   FLAKY_LOG        optional file that receives both runs' output (appended)
 #   FLAKY_MAX        rerun only when at most this many tests failed (default 10)
 #   FLAKY_OUT        directory for flakes.tsv (default a new directory under $RUNNER_TEMP)
@@ -80,29 +82,38 @@ if [ "$n" -gt "$max" ]; then
   exit "$status"
 fi
 
-echo "::group::$n failed test(s): rerunning only those, once (--failed)"
+seed="$(seed_of "$work/first.log")"
+first_ran="$(tests_ran "$work/first.log")"
+if [ -z "$seed" ] || [ -z "$first_ran" ]; then
+  echo "::error::The first run printed no seed or no summary line, so it cannot be repeated exactly. Nothing is rerun."
+  exit "$status"
+fi
+
+echo "::group::$n failed test(s): rerunning the whole leg once, same seed ($seed)"
 cat "$work/first.tsv"
 echo "::endgroup::"
 reran=true
-run "$work/rerun.log" --failed
+started=$SECONDS
+run "$work/rerun.log" --seed "$seed"
 rerun_status=$?
+rerun_secs=$((SECONDS - started))
 
-if [ "$rerun_status" -ne 0 ] || ! rerun_ran_clean "$work/rerun.log" "$n"; then
-  echo "::error::The rerun of the $n failed test(s) did not pass, so this leg stays red."
+if [ "$rerun_status" -ne 0 ] || ! rerun_ran_clean "$work/rerun.log" "$first_ran"; then
+  echo "::error::The rerun of the whole leg with the same seed ($seed) did not pass, or ran fewer than the first run's $first_ran tests, so this leg stays red. A test that fails only alongside the rest of the leg fails here too: look for another test leaking state, or a timeout under load."
   [ "$rerun_status" -ne 0 ] || rerun_status=1
   exit "$rerun_status"
 fi
 
 while IFS=$'\t' read -r file module name; do
   printf '%s\t%s\t%s\t%s\t%s\n' "$file" "$module" "$name" "$label" "$run_url" >>"$flakes"
-  annotate warning "$file" "Flaky test" "$name failed, then passed when rerun. It is reported and quarantined; see the step summary."
+  annotate warning "$file" "Flaky test" "$name failed, then passed when the whole leg was rerun with the same seed ($seed). See the step summary."
 done <"$work/first.tsv"
 n_flakes="$n"
 
 {
   echo "### Flaky tests ($label)"
   echo
-  echo "These failed, then passed when rerun alone, so the leg passes. Each is reported as a flaky test."
+  echo "These failed, then passed when the whole leg was rerun with the same seed ($seed), so the leg passes. The rerun took ${rerun_secs}s."
   echo
   echo "| file | test |"
   echo "|---|---|"

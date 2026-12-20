@@ -348,30 +348,41 @@ all needs the repository setting that lets Actions create pull requests.
 ## Flaky tests: flaky-rerun, flaky-report, flaky-nightly
 
 A test that fails and then passes on the same code is flaky. Left alone it turns unrelated changes red, and people
-learn to press "re-run". These three actions instead rerun it once, let the leg pass, and put the test in
-quarantine with an issue, so it stops failing runs and someone can fix it.
+learn to press "re-run". These three actions instead rerun the leg once, let it pass when the failure does not
+repeat, and propose a quarantine with an issue, so the test stops failing runs and someone can fix it.
 
 1. **`flaky-rerun`** (in each test leg) runs your test command. If it fails, it reads the failed tests from ExUnit's
-   failure manifest and runs `<command> --failed` once, so a leg reruns only its own failures. If the rerun passes,
-   the step passes, and each test that failed and then passed is a flake: annotated, listed in the step summary and
-   uploaded as a `flaky-tests-*` artifact. If the rerun fails, the step stays red. It does not rerun at all, and
-   stays red, when the failure is not a list of failed tests (the suite did not load, the command crashed) or when
-   more than `max-reruns` tests failed (default 10: that is not flakiness).
-2. **`flaky-report`** (one job after the legs, `if: always()`) opens one issue per flaky test, labelled
-   `flaky-test` and titled `Flaky test: <file>: <test name>`, or comments on the open one with the run's link. Then
-   it opens one pull request (branch `flaky-quarantine`) that adds the tests to the quarantine list, or adds to
-   that pull request while it is open.
+   failure manifest and the seed from its output, and reruns the **whole command once with the same seed**
+   (`<command> --seed <n>`): the same files, order and load. If that rerun passes, the step passes, and each test
+   that failed the first time is a flake: annotated, listed in the step summary (with what the rerun cost) and
+   uploaded as a `flaky-tests-*` artifact. If the rerun fails, the step stays red: a test that fails only alongside
+   the rest of its leg (another test leaking global state, a timeout under the leg's load) fails again there, so it
+   is never taken for a flake. It does not rerun at all, and stays red, when the failure is not a list of failed
+   tests (the suite did not load, the command crashed), when the output has no seed, or when more than `max-reruns`
+   tests failed (default 10: that is not flakiness). The rerun costs one more leg run, on red legs only.
+2. **`flaky-report`** (one job after the legs, `if: always()`) files only from a **merge-queue run or a push to the
+   default branch**. It opens one issue per flaky test, labelled `flaky-test` and titled
+   `Flaky test: <file>: <test name>`, or comments on the open one with the run's link. Then it opens one pull request
+   (branch `flaky-quarantine`) that adds the tests to the quarantine list, or adds to that pull request while it is
+   open. **A person reviews and merges that pull request; it is never merged automatically.** On any other run (a
+   pull request, a push to another branch) it files nothing: on a pull request it keeps one comment listing the
+   flakes, because a flake there may be a race that pull request adds, and must not quarantine a test on the default
+   branch before, or without, it merging.
 3. The **quarantine list** (`test/flaky_tests.tsv`) has one test per line: file, test name, issue, date added,
    tab-separated. The test helper excludes its tests (below), so a merged entry stops the test from running.
    Releasing a test is a human change: fix it and delete its line.
-4. **`flaky-nightly`** (a scheduled workflow) runs the quarantined tests with `--only test:<name>` and comments the
-   result on each issue, with how many nights in a row it has passed.
+4. **`flaky-nightly`** (a scheduled workflow) runs each quarantined test inside its whole test file, with the rest of
+   that file, under several seeds (`seeds`, default 5), and comments on each issue. It **fails** when a quarantined
+   test failed under every seed (broken, not flaky), when one did not run at all (renamed, moved or deleted), when
+   its name also selects a test in another file (that test is excluded too), when an entry's issue is closed or
+   missing, or when the list holds more than `max-entries` tests (default 20). Passing nights are reported, not
+   counted: they are not a fix.
 
 ### The test helper
 
 ```elixir
 # Quarantined flaky tests (test/flaky_tests.tsv): excluded from every run. The
-# nightly job selects them with `--only test:<name>`, which wins over this.
+# nightly job runs them with `--include test:<name>`, which wins over this.
 flaky =
   for line <- String.split(File.read!("test/flaky_tests.tsv"), "\n"),
       not String.starts_with?(line, "#"),
@@ -387,7 +398,8 @@ Two limits of ExUnit's filters to know:
   test that carries that tag. Select such tests some other way in the legs that should honour the quarantine (for
   example an environment variable the test helper reads to decide whether to exclude the tag).
 - **The filter matches the test's name**, not its module: another module's test with exactly the same name
-  (`describe` included) is excluded too.
+  (`describe` included) is excluded too. ExUnit's filters cannot match a name and a file together; the nightly's
+  presence check finds such a collision and fails, so rename one of the two tests.
 
 ### The workflow
 
@@ -407,8 +419,10 @@ jobs:
 
   flaky-report:
     needs: test
-    # Also after a red leg: another leg's flakes are still flakes.
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # Also after a red leg: another leg's flakes are still flakes. It files
+    # only from merge_group runs and pushes to the default branch; on a pull
+    # request it comments (a read-only token, Dependabot or a fork: a warning).
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -419,7 +433,7 @@ jobs:
       - uses: lukegalea/ci-kit/flaky-report@v1
         with:
           pr-token: ${{ secrets.BOT_TOKEN }}
-          auto-merge: "true"
+          pr-token-secret: BOT_TOKEN
 ```
 
 | input of `flaky-report` | default | |
@@ -431,15 +445,16 @@ jobs:
 | `branch` | `flaky-quarantine` | |
 | `base` | the default branch | |
 | `pr-title` | `test: quarantine flaky tests` | |
-| `auto-merge` | `false` | arm auto-merge (squash) |
+| `pr-token-secret` | empty | the secret's name, for the error when it is missing or refused |
 | `dispatch-workflow` | empty | a workflow to dispatch on the branch after each update |
 
 **Tokens.** A pull request opened or pushed with the workflow's own `GITHUB_TOKEN` starts no workflows, so its
 required checks never report. Pass a bot's token as `pr-token`, or, if your CI workflow has a `workflow_dispatch`
 trigger and its checks are the required ones, set `dispatch-workflow` so the branch's commit gets them that way.
 Opening a pull request with `GITHUB_TOKEN` at all needs the repository setting that lets GitHub Actions create pull
-requests. When the pull request cannot be opened, the branch is still written and the step warns with a link to
-open it by hand.
+requests. The step **fails** (after filing the issues and writing the branch) when the pull request would get no
+checks: `pr-token` is empty, refused or the workflow's own token and no `dispatch-workflow` is set, or the pull
+request cannot be opened at all (with a link to open it by hand). The error names `pr-token-secret`.
 
 **The gate.** `flaky-rerun` changes a leg's result only from red to green, and only when every failed test passed
 on its rerun; the report job is not a required check. A merge queue or `main` run treats a flake the same way: the

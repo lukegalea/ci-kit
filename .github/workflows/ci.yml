@@ -102,7 +102,7 @@ jobs:
 
   # The flaky-test scripts against the fixture, then the flaky-rerun action
   # itself: a test that fails once passes the step as a flake, and a test that
-  # always fails keeps it red.
+  # always fails, or fails only with the rest of its leg, keeps it red.
   flaky:
     needs: route
     if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
@@ -145,6 +145,22 @@ jobs:
           OUTCOME: ${{ steps.failing.outcome }}
           FLAKES: ${{ steps.failing.outputs.flakes }}
         run: test "$OUTCOME/$FLAKES" = failure/0
+
+      # Fails only after another test of the leg leaked Application env, so
+      # it passes alone: the same-seed whole-leg rerun must keep it red.
+      - id: leak
+        uses: ./flaky-rerun
+        continue-on-error: true
+        with:
+          command: mix test --only flaky_demo_leak
+          working-directory: test/fixture
+          upload: "false"
+      - name: The test that fails only with its leg kept the step red
+        env:
+          OUTCOME: ${{ steps.leak.outcome }}
+          RERAN: ${{ steps.leak.outputs.reran }}
+          FLAKES: ${{ steps.leak.outputs.flakes }}
+        run: test "$OUTCOME/$RERAN/$FLAKES" = failure/true/0
 
   fixture-default:
     name: fixture (default steps, postgres)

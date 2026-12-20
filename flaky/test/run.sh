@@ -43,6 +43,22 @@ expect "1.20: fewer ran than failed" no "$(clean "Result: 1 passed" 2)"
 expect "1.20: nothing ran" no "$(clean "Result: 0 tests, 3 excluded" 1)"
 expect "1.20: invalid" no "$(clean "Result: 1 passed, 1 invalid" 1)"
 
+# --- tests_ran, seed_of, traced_tests -----------------------------------------
+ran() { printf '%s\n' "$1" >"$tmp/log"; tests_ran "$tmp/log"; }
+expect "ran: 1.20 all passed" 2 "$(ran "Result: 2 passed (1 doctest, 1 test), 4 excluded")"
+expect "ran: 1.20 some failed" 303 "$(ran "Result: 302/303 passed")"
+expect "ran: 1.20 nothing" 0 "$(ran "Result: 0 tests, 3 excluded")"
+expect "ran: before 1.20" 3 "$(ran "5 tests, 1 failure, 2 excluded")"
+expect "ran: no summary" "" "$(ran "boom")"
+printf 'Running ExUnit with seed: 123, max_cases: 4\n' >"$tmp/log"
+expect "seed: 1.20" 123 "$(seed_of "$tmp/log")"
+printf 'Randomized with seed 456\n' >"$tmp/log"
+expect "seed: before 1.20" 456 "$(seed_of "$tmp/log")"
+printf 'nothing\n' >"$tmp/log"
+expect "seed: none" "" "$(seed_of "$tmp/log")"
+printf 'A.Test [test/a_test.exs]\n  * test one [L#3]\r  * test one (1.2ms) [L#3]\n  * test two [L#5]\r  * test two (excluded) [L#5]\n\nB.Test [test/b_test.exs]\n  * test one (2.0s) [L#9]\n' >"$tmp/log"
+expect "traced: ran tests by file" "$(printf 'test/a_test.exs\ttest one\ntest/b_test.exs\ttest one')" "$(traced_tests "$tmp/log")"
+
 # --- escaping and the list ----------------------------------------------------
 expect "property escape" "a%3Ab%2Cc%25" "$(escape_property "a:b,c%")"
 expect "data escape" "x%0Ay" "$(escape_data $'x\ny')"
@@ -74,6 +90,7 @@ if command -v mix >/dev/null && [ -d "$fixture/deps" ]; then
   expect "the flake is recorded by file and name" \
     "test/flaky_demo_test.exs	FixtureLib.FlakyDemoTest	test fails on its first run, passes on the next" \
     "$(cut -f1-3 "$d/flakes.tsv")"
+  expect "the whole leg was rerun with the first run's seed" yes "$(grep -q 'rerunning the whole leg once, same seed' "$d/log" && echo yes || echo no)"
   expect "it is annotated" yes "$(grep -q '^::warning file=test/flaky_demo_test.exs,title=Flaky test::' "$d/log" && echo yes || echo no)"
   expect "it is in the summary" yes "$(grep -q 'fails on its first run' "$d/summary" && echo yes || echo no)"
 
@@ -81,6 +98,11 @@ if command -v mix >/dev/null && [ -d "$fixture/deps" ]; then
   expect "a failing test stays red" 2 "$(rerun "$d" "mix test --only flaky_demo_failing")"
   expect "a failing test was rerun" "reran=true" "$(grep reran "$d/out")"
   expect "a failing test is no flake" 0 "$(grep -c . "$d/flakes.tsv")"
+
+  d="$tmp/leak" && mkdir -p "$d"
+  expect "a test that fails only with the rest of its leg stays red" 2 "$(rerun "$d" "mix test --only flaky_demo_leak")"
+  expect "it was rerun" "reran=true" "$(grep reran "$d/out")"
+  expect "and is no flake" 0 "$(grep -c . "$d/flakes.tsv")"
 
   d="$tmp/max" && mkdir -p "$d"
   export FLAKY_DEMO_DIR="$d"
@@ -91,12 +113,35 @@ if command -v mix >/dev/null && [ -d "$fixture/deps" ]; then
   expect "a command that fails outside a test stays red" 3 "$(rerun "$d" "exit 3")"
   expect "and is not rerun" "reran=false" "$(grep reran "$d/out")"
 
+  nightly() { # dir list ; prints the exit status
+    (cd "$fixture" && env -u GH_TOKEN FLAKY_COMMAND="mix test" FLAKY_LIST="$2" FLAKY_SEEDS=2 \
+      GITHUB_STEP_SUMMARY="$1/summary" "$root/flaky/nightly.sh" >"$1/log" 2>&1)
+    echo $?
+  }
   d="$tmp/nightly" && mkdir -p "$d"
-  (cd "$fixture" && env -u GH_TOKEN FLAKY_COMMAND="mix test" GITHUB_STEP_SUMMARY="$d/summary" \
-    "$root/flaky/nightly.sh" >"$d/log" 2>&1)
-  expect "nightly exits 0 when a quarantined test fails" 0 "$?"
-  expect "nightly ran the quarantined test" yes \
-    "$(grep -q '^failed: test/flaky_demo_test.exs: test quarantined: excluded by the list' "$d/log" && echo yes || echo no)"
+  expect "nightly is red when a quarantined test fails under every seed" 1 "$(nightly "$d" test/flaky_tests.tsv)"
+  expect "and calls it broken" yes \
+    "$(grep -q '^test/flaky_demo_test.exs: test quarantined: excluded by the list: failed 2 of 2: broken, not flaky' "$d/log" && echo yes || echo no)"
+
+  d="$tmp/nightly-pass" && mkdir -p "$d"
+  printf 'test/flaky_demo_leak_test.exs\ttest leaks Application env\t-\t2026-01-01\n' >"$d/list"
+  expect "nightly is green when the quarantined tests pass" 0 "$(nightly "$d" "$d/list")"
+  expect "a pass is not called a fix" yes "$(grep -q 'passed under every seed (not a fix' "$d/log" && echo yes || echo no)"
+  expect "it ran inside its whole file" yes "$(grep -q 'Seed [0-9]* (1 of 2): test/flaky_demo_leak_test.exs' "$d/log" && echo yes || echo no)"
+
+  d="$tmp/nightly-gone" && mkdir -p "$d"
+  printf 'test/flaky_demo_test.exs\ttest renamed away\t-\t2026-01-01\n' >"$d/list"
+  expect "nightly is red when a quarantined test no longer exists" 1 "$(nightly "$d" "$d/list")"
+  expect "and says it did not run" yes "$(grep -q 'test renamed away: failed 0 of 2: did not run' "$d/log" && echo yes || echo no)"
+
+  d="$tmp/nightly-twin" && mkdir -p "$d"
+  printf 'test/flaky_demo_test.exs\ttest twin name\t-\t2026-01-01\n' >"$d/list"
+  expect "nightly is red when the name also matches another file's test" 1 "$(nightly "$d" "$d/list")"
+  expect "and names that file" yes "$(grep -q 'also matches a test in test/flaky_demo_leak_test.exs' "$d/log" && echo yes || echo no)"
+
+  d="$tmp/nightly-many" && mkdir -p "$d"
+  printf 'test/flaky_demo_leak_test.exs\ttest leaks Application env\t-\t2026-01-01\n' >"$d/list"
+  expect "nightly is red when the list is over its bound" 1 "$( (cd "$fixture" && env -u GH_TOKEN FLAKY_COMMAND="mix test" FLAKY_LIST="$d/list" FLAKY_SEEDS=1 FLAKY_MAX_ENTRIES=0 "$root/flaky/nightly.sh" >"$d/log" 2>&1); echo $?)"
 else
   fail "the fixture tests need mix and test/fixture/deps (cd test/fixture && mix deps.get)"
 fi
@@ -124,8 +169,10 @@ exit 0
 STUB
 chmod +x "$tmp/bin/gh"
 printf 'b_test.exs\tB\ttest new\tleg 1\thttps://x/runs/1\na_test.exs\tA\ttest old\tleg 1\thttps://x/runs/1\n' >"$tmp/report/leg-1/flakes.tsv"
-GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t \
-  FLAKY_AUTO_MERGE=true "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+# Filing runs: a push to the default branch (and merge_group).
+export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=p \
+  "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
 expect "report exits 0" 0 "$?"
 [ "$failures" -eq 0 ] || cat "$tmp/report.log"
 expect "a new flake opens an issue" 1 "$(grep -c '^issue create --title Flaky test: b_test.exs: test new' "$tmp/gh.log")"
@@ -136,34 +183,66 @@ expect "the list is written to the branch" yes "$([ -n "$put" ] && echo yes || e
 expect "only the new test is added" "$(printf 'a_test.exs\ttest old\thttps://x/issues/4\t2026-01-01\nb_test.exs\ttest new\thttps://x/issues/9\t%s' "$(date -u +%Y-%m-%d)")" \
   "$(echo "$put" | grep -oE 'content=[^ ]+' | cut -d= -f2- | base64 -d)"
 expect "a pull request is opened" 1 "$(grep -c '^api repos/o/r/pulls -f base=main -f head=flaky-quarantine' "$tmp/gh.log")"
-expect "auto-merge is armed" 1 "$(grep -c '^pr merge https://x/pull/10 --auto --squash' "$tmp/gh.log")"
+expect "auto-merge is never armed" 0 "$(grep -c '^pr merge' "$tmp/gh.log")"
 
 : >"$tmp/gh.log"
 rm -rf "$tmp/report/leg-1"
-GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t \
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=p \
   "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
 expect "no flakes: report does nothing" 0 "$(grep -c . "$tmp/gh.log")"
 
 # A repository where Actions may not open pull requests: the branch is still
-# written, and the step warns with a compare link instead of failing.
+# written, and the step fails with a compare link.
 : >"$tmp/gh.log"
 mkdir -p "$tmp/report/leg-2"
 printf 'c_test.exs\tC\ttest third\tleg 2\thttps://x/runs/2\n' >"$tmp/report/leg-2/flakes.tsv"
+cp "$tmp/bin/gh" "$tmp/gh-ok"
 sed -i 's|^  "api repos/o/r/pulls "\*) echo "https://x/pull/10" ;;|  "api repos/o/r/pulls "*) exit 1 ;;|' "$tmp/bin/gh"
-GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t \
-  FLAKY_AUTO_MERGE=true "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
-expect "no pull request allowed: report still exits 0" 0 "$?"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=p \
+  "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "no pull request allowed: report fails" 1 "$?"
 expect "the list is still written" 1 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
-expect "it warns with a compare link" 1 "$(grep -c '^::warning::Could not open the quarantine pull request.*compare/main...flaky-quarantine' "$tmp/report.log")"
-expect "no auto-merge without a pull request" 0 "$(grep -c '^pr merge' "$tmp/gh.log")"
+expect "it errors with a compare link" 1 "$(grep -c '^::error::Could not open the quarantine pull request.*compare/main...flaky-quarantine' "$tmp/report.log")"
+cp "$tmp/gh-ok" "$tmp/bin/gh"
 
-# A refused pr-token falls back to the issues token, with a warning.
+# A refused pr-token falls back to the issues token, and the step fails naming the secret.
 : >"$tmp/gh.log"
 GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=bad \
-  "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
-expect "a refused pr-token: report still exits 0" 0 "$?"
-expect "it warns that the token was refused" 1 "$(grep -c '^::warning::pr-token was refused' "$tmp/report.log")"
+  FLAKY_PR_TOKEN_SECRET=BOT_TOKEN "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "a refused pr-token: report fails" 1 "$?"
+expect "it names the secret" 1 "$(grep -c '^::error::pr-token was refused: BOT_TOKEN is expired' "$tmp/report.log")"
 expect "the list is written with the issues token" 1 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
+
+# An empty pr-token (a missing secret) fails too.
+: >"$tmp/gh.log"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN='' \
+  FLAKY_PR_TOKEN_SECRET=BOT_TOKEN "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "a missing pr-token: report fails" 1 "$?"
+expect "it says the secret is missing" 1 "$(grep -c '^::error::pr-token is empty: BOT_TOKEN is missing' "$tmp/report.log")"
+
+# The workflow's own token with dispatch-workflow: the pull request gets checks that way.
+: >"$tmp/gh.log"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=t \
+  FLAKY_DISPATCH=ci.yml "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "own token plus dispatch: report exits 0" 0 "$?"
+expect "it dispatches the workflow on the branch" 1 "$(grep -c '^workflow run ci.yml --ref flaky-quarantine' "$tmp/gh.log")"
+
+# Not a filing run: a push to another branch files nothing.
+: >"$tmp/gh.log"
+GITHUB_REF=refs/heads/topic GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r \
+  GH_TOKEN=t FLAKY_PR_TOKEN=p "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "a push to another branch: exits 0" 0 "$?"
+expect "and files nothing" 0 "$(grep -c -E '^issue (create|comment)|contents/test/flaky_tests.tsv -f|^api repos/o/r/pulls' "$tmp/gh.log")"
+
+# A pull request run: one comment on the pull request, nothing filed.
+: >"$tmp/gh.log"
+echo '{"pull_request":{"number":7}}' >"$tmp/event.json"
+GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/7/merge GITHUB_EVENT_PATH="$tmp/event.json" \
+  GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t \
+  "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "a pull request run: exits 0" 0 "$?"
+expect "it comments on the pull request" 1 "$(grep -c '^api repos/o/r/issues/7/comments -f body=<!-- flaky-report -->' "$tmp/gh.log")"
+expect "and files nothing" 0 "$(grep -c -E '^issue (create|comment)|contents/test/flaky_tests.tsv|^api repos/o/r/pulls' "$tmp/gh.log")"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; fi

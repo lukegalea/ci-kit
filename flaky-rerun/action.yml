@@ -1,17 +1,19 @@
 name: flaky-rerun
 description: >-
-  Run an ExUnit test command and, when it fails, rerun only the failed tests
-  once (mix test --failed). Tests that fail and then pass are flakes: the step
-  passes, and they are annotated, summarised and uploaded for flaky-report. A
-  rerun that fails keeps the step red.
+  Run an ExUnit test command and, when it fails, rerun the whole command once
+  with the same seed (the same files, order and load). Tests that fail and
+  then pass in that identical rerun are flakes: the step passes, and they are
+  annotated, summarised and uploaded for flaky-report. A rerun that fails
+  keeps the step red, so a test that fails only alongside the rest of the leg
+  is never taken for a flake.
 author: Luke Galea
 
 inputs:
   command:
     description: >-
       The test command, evaluated by bash, for example
-      `mix test $(cat shard.txt)`. `--failed` is appended for the rerun, so end
-      it with mix test's own arguments, not a pipe.
+      `mix test $(cat shard.txt)`. `--seed <n>` is appended for the rerun, so
+      end it with mix test's own arguments, not a pipe.
     required: true
   log-file:
     description: A file that receives the output of both runs (appended), for steps that parse it.
@@ -33,7 +35,7 @@ inputs:
 
 outputs:
   reran:
-    description: "'true' when the command failed and the failed tests were rerun."
+    description: "'true' when the command failed and was rerun."
     value: ${{ steps.run.outputs.reran }}
   flakes:
     description: How many tests failed and then passed.

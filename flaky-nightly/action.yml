@@ -1,19 +1,27 @@
 name: flaky-nightly
 description: >-
-  Run the quarantined tests (the quarantine list's tests, with
-  --only test:<name>) and comment each result on the test's issue, with how
-  many nights in a row it has passed. Fails only when the tests could not run.
+  Run each quarantined test inside its whole test file under several seeds,
+  comment each result on the test's issue, and fail when a quarantined test
+  fails under every seed (broken, not flaky), did not run, shares its name
+  with another file's test, has a closed or missing issue, or when the list
+  is over its bound.
 author: Luke Galea
 
 inputs:
   command:
-    description: The test command, evaluated by bash; the files and --only filters are appended.
+    description: The test command, evaluated by bash; the files, --include filters and --seed are appended.
     default: mix test
   list:
     description: The quarantine list, a path relative to working-directory.
     default: test/flaky_tests.tsv
+  seeds:
+    description: How many seeds to run the files under.
+    default: "5"
+  max-entries:
+    description: The most tests the list may hold before the nightly fails.
+    default: "20"
   github-token:
-    description: Token for the issue comments (issues write). Empty to skip the comments.
+    description: Token for the issue reads and comments (issues write). Empty to skip them.
     default: ${{ github.token }}
   working-directory:
     description: Directory of the Mix project.
@@ -27,6 +35,8 @@ runs:
       env:
         FLAKY_COMMAND: ${{ inputs.command }}
         FLAKY_LIST: ${{ inputs.list }}
+        FLAKY_SEEDS: ${{ inputs.seeds }}
+        FLAKY_MAX_ENTRIES: ${{ inputs.max-entries }}
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
       run: '"$GITHUB_ACTION_PATH/../flaky/nightly.sh"'

@@ -17,6 +17,13 @@ defmodule FixtureLib.FlakyDemoTest do
     flunk("deliberately red")
   end
 
+  # Shares its name with a test in flaky_demo_leak_test.exs, for the nightly's
+  # presence check.
+  @tag :flaky_demo_twin
+  test "twin name" do
+    :ok
+  end
+
   test "quarantined: excluded by the list" do
     flunk("the quarantine list should have excluded this test")
   end
