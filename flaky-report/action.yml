@@ -1,9 +1,11 @@
 name: flaky-report
 description: >-
-  File the flakes the flaky-rerun legs uploaded: one issue per test (label
-  flaky-test; a comment when it flakes again) and one pull request that adds
-  the tests to the quarantine list. Run it in a job after the test legs, with
-  if: always().
+  File the flakes the flaky-rerun legs uploaded, from a merge-queue run or a
+  push to the default branch: one issue per test (label flaky-test; a comment
+  when it flakes again) and one pull request, for a person to review, that
+  adds the tests to the quarantine list. On a pull request it files nothing
+  and keeps one comment listing the flakes. Run it in a job after the test
+  legs, with if: always().
 author: Luke Galea
 
 inputs:
@@ -15,7 +17,8 @@ inputs:
       Token for the quarantine branch and pull request (contents and
       pull-requests write). A pull request opened with the workflow's own
       GITHUB_TOKEN starts no workflows, so its required checks never report:
-      pass a bot's token here, or set dispatch-workflow.
+      pass a bot's token here, or set dispatch-workflow. When the pull request
+      would get no checks either way, the step fails.
     default: ${{ github.token }}
   list:
     description: The quarantine list, a path in the repository.
@@ -32,9 +35,11 @@ inputs:
   pr-title:
     description: Title of the quarantine pull request.
     default: "test: quarantine flaky tests"
-  auto-merge:
-    description: "'true' to arm auto-merge (squash) on the pull request; it then merges once its required checks pass."
-    default: "false"
+  pr-token-secret:
+    description: >-
+      The name of the secret passed as pr-token, for the error when it is
+      missing or refused.
+    default: ""
   dispatch-workflow:
     description: >-
       A workflow file (with a workflow_dispatch trigger) to run on the branch
@@ -61,6 +66,6 @@ runs:
         FLAKY_BRANCH: ${{ inputs.branch }}
         FLAKY_BASE: ${{ inputs.base }}
         FLAKY_PR_TITLE: ${{ inputs.pr-title }}
-        FLAKY_AUTO_MERGE: ${{ inputs.auto-merge }}
+        FLAKY_PR_TOKEN_SECRET: ${{ inputs.pr-token-secret }}
         FLAKY_DISPATCH: ${{ inputs.dispatch-workflow }}
       run: '"$GITHUB_ACTION_PATH/../flaky/report.sh"'

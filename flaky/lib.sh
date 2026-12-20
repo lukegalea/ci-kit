@@ -15,9 +15,7 @@ find_manifests() {
 # and later) and "1 doctest, 2 tests, 0 failures, 1 excluded" (earlier).
 rerun_ran_clean() {
   local line total excluded skipped
-  line="$(sed 's/\x1b\[[0-9;]*m//g' "$1" |
-    grep -E '^Result: |^[0-9]+ (doctests?|tests?|propert(y|ies))(, [0-9]+ (doctests?|tests?|propert(y|ies)))*, [0-9]+ failures?' |
-    tail -n 1)"
+  line="$(summary_line "$1")"
   [ -n "$line" ] || return 1
   if echo "$line" | grep -qE ', [1-9][0-9]* invalid'; then return 1; fi
   if [[ "$line" == Result:* ]]; then
@@ -31,6 +29,50 @@ rerun_ran_clean() {
   excluded="$(echo "$line" | grep -oE '[0-9]+ excluded' | awk '{s += $1} END {print s + 0}')"
   skipped="$(echo "$line" | grep -oE '[0-9]+ skipped' | awk '{s += $1} END {print s + 0}')"
   [ $((total - excluded - skipped)) -ge "$2" ]
+}
+
+# tests_ran <log>: how many tests the log's last ExUnit summary line says ran
+# (passed or failed; excluded and skipped not counted). Empty when the log has
+# no summary line.
+tests_ran() {
+  local line total excluded skipped
+  line="$(summary_line "$1")"
+  [ -n "$line" ] || return 0
+  if [[ "$line" == Result:* ]]; then
+    total="$(echo "$line" | sed -nE 's#^Result: ([0-9]+/)?([0-9]+) (passed|tests?).*#\2#p')"
+    echo "${total:-0}"
+    return
+  fi
+  total="$(echo "$line" | grep -oE '[0-9]+ (doctests?|tests?|propert(y|ies))' | awk '{s += $1} END {print s + 0}')"
+  excluded="$(echo "$line" | grep -oE '[0-9]+ excluded' | awk '{s += $1} END {print s + 0}')"
+  skipped="$(echo "$line" | grep -oE '[0-9]+ skipped' | awk '{s += $1} END {print s + 0}')"
+  echo $((total - excluded - skipped))
+}
+
+# summary_line <log>: the last ExUnit summary line, colours stripped.
+summary_line() {
+  sed 's/\x1b\[[0-9;]*m//g' "$1" |
+    grep -E '^Result: |^[0-9]+ (doctests?|tests?|propert(y|ies))(, [0-9]+ (doctests?|tests?|propert(y|ies)))*, [0-9]+ failures?' |
+    tail -n 1
+}
+
+# seed_of <log>: the seed ExUnit printed ("Running ExUnit with seed: N" or
+# "Randomized with seed N"); empty when there is none.
+seed_of() {
+  sed 's/\x1b\[[0-9;]*m//g' "$1" | grep -oE '(with seed:? )[0-9]+' | tail -n 1 | grep -oE '[0-9]+$' || true
+}
+
+# traced_tests <log>: the tests a `mix test --trace` log shows as run (not
+# excluded or skipped), one per line: file, test name, tab-separated.
+traced_tests() {
+  sed 's/\x1b\[[0-9;]*m//g' "$1" | tr '\r' '\n' | awk '
+    /^[^ ].* \[[^]]+\]$/ { file = $NF; gsub(/^\[|\]$/, "", file); next }
+    /^  \* .* \([0-9.]+[mµu]?s\) \[L#[0-9]+\]$/ {
+      name = $0
+      sub(/^  \* /, "", name)
+      sub(/ \([0-9.]+[mµu]?s\) \[L#[0-9]+\]$/, "", name)
+      print file "\t" name
+    }' | sort -u
 }
 
 # Escaping for workflow commands (::warning ...::message).
