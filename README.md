@@ -12,6 +12,8 @@ Small GitHub Actions building blocks for keeping CI fast without letting red cod
   request running `mix deps.update` for the flagged packages only.
 - **`flaky-rerun`**, **`flaky-report`** and **`flaky-nightly`**: rerun an ExUnit leg's failed tests once,
   report and quarantine the tests that fail and then pass, and run the quarantined tests nightly.
+- **`main-red-issue`**: one open issue per workflow while it is red on the default branch, a tag or a schedule,
+  closed by the next green run.
 
 ```yaml
 uses: lukegalea/ci-kit/tree-dedupe@v1
@@ -22,6 +24,7 @@ uses: lukegalea/ci-kit/dep-bump/publish@v1
 uses: lukegalea/ci-kit/flaky-rerun@v1
 uses: lukegalea/ci-kit/flaky-report@v1
 uses: lukegalea/ci-kit/flaky-nightly@v1
+uses: lukegalea/ci-kit/main-red-issue@v1
 ```
 
 `v1` moves with compatible releases; pin a full tag (`v1.0.0`) or a commit SHA if you want it fixed.
@@ -39,8 +42,9 @@ files. `tree-dedupe` finds the earlier green run and lets the later one skip.
 2. **Tree.** It reads `git rev-parse HEAD^{tree}` from your checkout. For a pull request that is the tree of the
    merge commit GitHub tests, not of the pull request's head.
 3. **Marker.** Every run that does not skip uploads a tiny artifact named after the workflow and the tree it
-   tested. A run that skips uploads nothing, so a skipped run can never vouch for a later one: no chains of runs
-   vouching for each other with nothing underneath.
+   tested. Inside, `marker.json` records the tree and commit of the checkout, the event and the run's URL. A run
+   that skips uploads nothing, so a skipped run can never vouch for a later one: no chains of runs vouching for
+   each other with nothing underneath.
 4. **Vouching run.** It looks up the marker artifacts for its tree (newest first, `max-candidates` of them) and
    accepts the first run that
    - is not this run,
@@ -48,7 +52,10 @@ files. `tree-dedupe` finds the earlier green run and lets the later one skip.
    - is a run of the same workflow file,
    - ran in this repository (a fork's pull-request run never vouches), and
    - has every job named in `jobs-required` present and successful (all of a matrix's legs, all of a called
-     reusable workflow's jobs).
+     reusable workflow's jobs), and
+   - wrote a marker, read from inside the artifact, that records this tree, that run's URL and that run's event,
+     and, for a push run, the commit the runs API says the run tested. The artifact's name is only a lookup key: a
+     marker whose contents disagree, or that cannot be read, does not vouch, and the next candidate is tried.
 5. **Fails open.** No checkout, an API error, or no vouching run: `skip=false`, and everything runs.
 
 It writes the decision, the tree and the vouching run's URL to the job's step summary.
@@ -56,6 +63,11 @@ It writes the decision, the tree and the vouching run's URL to the job's step su
 Why markers and not `head_commit.tree_id` from the runs API: for a pull request the runs API reports the head
 commit, but the run tested the merge commit, whose tree is different whenever the base branch has moved. Only the
 run itself knows the tree it tested, so it records it.
+
+**The marker speaks for the route job's checkout.** It records the tree that the job running this action checked
+out. If another job in the workflow checks out something else (a pull request's head instead of its merge commit,
+say), the marker does not describe what that job tested: either check out the same ref everywhere, or do not run
+the action (and so leave no marker) on a run whose jobs tested different trees.
 
 ### Inputs and outputs
 
@@ -190,9 +202,10 @@ One job: checkout, `erlef/setup-beam`, a `deps` and `_build` cache keyed on OTP,
 - `mix credo --strict` when credo is available in `MIX_ENV=test`,
 - `mix test`,
 - the dependency audit (`dep-audit`, below): a warning on a pull request, a failure on every other event. It runs
-  last and after a failure too, so a red run still says whether the lock has an advisory. It cannot comment on the
+  after a failure too, so a red run still says whether the lock has an advisory. It cannot comment on the
   pull request (a called workflow cannot ask for `pull-requests: write` without every caller granting it), so the
-  warning and the step summary carry it.
+  warning and the step summary carry it;
+- `main-red-issue` (below), unless `main-red-issue: false`.
 
 | input | default | |
 |---|---|---|
@@ -205,6 +218,16 @@ One job: checkout, `erlef/setup-beam`, a `deps` and `_build` cache keyed on OTP,
 | `working-directory` | `.` | the Mix project's directory |
 | `audit` | `true` | run the dependency audit |
 | `audit-mode` | `auto` | `dep-audit`'s mode |
+| `main-red-issue` | `true` | report the job through `main-red-issue` (below) on the default branch, tags and schedules |
+
+**`main-red-issue`.** The last step reports the job through `main-red-issue`: red on a push to the default
+branch, a tag, a schedule or a dispatch on the default branch opens (or updates) one issue for the calling
+workflow; the next green run closes it. Pull requests are left alone. Grant the calling job `issues: write` and
+`actions: read`; without them the step only warns. The workflow sets no permissions of its own, so the job has
+exactly what the caller grants (a called workflow that asked for `issues: write` would fail to start under a
+caller that grants less). If the calling workflow has other jobs, set `main-red-issue: false` and report the whole
+workflow from its last job instead: one workflow, one reporter, or a green job here would close the issue a red
+job elsewhere opened.
 
 **`pre-ci-script`.** If your repository keeps its static checks in one script so that a pre-push hook and CI run
 the same list (for example `scripts/pre-ci`), pass it here. CI then runs exactly what the hook runs, and the two
@@ -458,6 +481,53 @@ jobs:
           command: mix test
 ```
 
+## main-red-issue
+
+A pull request shows its checks to the person who opened it. A push to the default branch, a tag or a scheduled
+run shows them to nobody: when it goes red, the first to notice is often the next pull request, days later. This
+action makes such a failure an issue, and only one: a red run opens it, or comments on the one already open; the
+next green run comments and closes it.
+
+| event | what it does |
+|---|---|
+| `push` to the default branch, `push` of a tag, `schedule`, `workflow_dispatch` on the default branch | red: open the issue, or comment on it; green: close it |
+| anything else (`pull_request`, `merge_group`, other branches) | nothing, and no API call beyond reading the default branch |
+
+There is one issue per repository and workflow file. It is found by a hidden marker in its body naming the file
+(`<!-- ci-kit/main-red-issue workflow=.github/workflows/ci.yml -->`), so renaming the issue or the workflow's
+`name:` does not lose it. In a called workflow the file is the caller's, so a reusable workflow's report lands on
+the workflow that runs it. The issue and each comment carry the run link and the jobs that failed. Two red runs
+finishing together can both open one; the later is closed as a duplicate of the earlier.
+
+Call it from the last job, which needs every other job, unless the run was cancelled:
+
+```yaml
+  main-red:
+    name: main red issue
+    needs: [gate]  # or every job, in a workflow without an aggregator
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write   # open, comment, close
+      actions: read   # list the failed jobs
+    steps:
+      - uses: lukegalea/ci-kit/main-red-issue@v1
+        with:
+          failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+```
+
+A job skipped because `tree-dedupe` found a green run of the same tree is not a failure, so a deduped run counts
+as green. Keep the reporting job out of the gate's `needs`: it reports the gate, it is not part of it.
+
+It never fails its job. An API error (most often a missing `issues: write`) is a warning annotation and a
+step-summary line, so a broken reporter cannot turn a green run red.
+
+| input | default | |
+|---|---|---|
+| `failed` | required | `'true'` when the run failed, `'false'` when it is green |
+| `github-token` | `github.token` | needs `issues: write`, and `actions: read` to list the failed jobs |
+| `label` | `main-red` | label of the issues (created when missing) |
+
 ## How this repository tests itself
 
 `.github/workflows/ci.yml` uses both parts on itself, with the gate pattern above:
@@ -466,7 +536,8 @@ jobs:
 - `unit`: `tree-dedupe/test/run.sh`, which checks the decision functions against fixtures and runs the action's
   script end to end against a stubbed API: skip on a green tree, no skip on a new tree, no skip on a tag,
   `merge_group`, `schedule` or `workflow_dispatch`, no skip when the only earlier run was itself deduped, a failed
-  or in-progress or fork run never vouching, failing open on an API error;
+  or in-progress or fork run never vouching, a marker whose contents name another tree, run, event or commit (or
+  cannot be read, or has expired) never vouching, failing open on an API error;
 - `unit` also runs `dep-audit/test/run.sh`: the mode for each event, both report formats, what a pull request
   brings in, the comment found again by its marker, and `dep-bump` updating only the flagged packages;
 - `dep-audit (live advisory)`: a real `mix hex.audit` on `test/fixture-advisory`, which locks a package with a
@@ -477,7 +548,15 @@ jobs:
   against a stubbed `gh`; then the `flaky-rerun` action itself on both demo tests;
 - `fixture (...)`: the reusable workflow against the tiny Mix project in `test/fixture`, once with the fixed steps
   and Postgres, once with a `pre-ci-script`;
-- `gate`: the only required check.
+- `unit` also runs `main-red-issue/test/run.sh`: which events are watched, the workflow file and its marker, the
+  failed jobs across pages, and the script end to end against a stubbed `gh` (open with the marker, comment on the
+  open issue and leave other workflows' alone, close on green, close a duplicate, warn and touch nothing when the
+  API refuses);
+- `gate`: the only required check;
+- `main-red`: `main-red-issue` on this workflow's own pushes to `main`, tags and dispatches.
+
+`.github/workflows/main-red-issue-proof.yml` proves `main-red-issue` live: dispatch it on `main` with `fail`
+ticked and it opens an issue; dispatch it again without and the issue closes.
 
 ## Licence
 

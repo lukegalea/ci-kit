@@ -44,7 +44,10 @@ jobs:
       - name: yamllint
         run: yamllint --strict .
       - name: shellcheck
-        run: shellcheck tree-dedupe/*.sh tree-dedupe/test/run.sh dep-audit/*.sh dep-audit/test/run.sh dep-bump/*.sh flaky/*.sh flaky/test/run.sh test/fixture/scripts/pre-ci
+        run: >-
+          shellcheck tree-dedupe/*.sh tree-dedupe/test/run.sh dep-audit/*.sh dep-audit/test/run.sh
+          dep-bump/*.sh flaky/*.sh flaky/test/run.sh main-red-issue/*.sh main-red-issue/test/run.sh
+          test/fixture/scripts/pre-ci
 
   unit:
     needs: route
@@ -54,6 +57,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: tree-dedupe/test/run.sh
       - run: dep-audit/test/run.sh
+      - run: main-red-issue/test/run.sh
 
   # dep-audit on a live audit: test/fixture-advisory locks decimal 3.2.0, which
   # has a published advisory. Advisory mode must pass (and, on a pull request,
@@ -167,6 +171,10 @@ jobs:
       working-directory: test/fixture
       postgres: true
       extra-test-args: --include postgres
+      # On a pull request the step runs and stands aside (not a watched
+      # event), which proves it resolves; on main the main-red job below
+      # reports this workflow instead.
+      main-red-issue: ${{ github.event_name == 'pull_request' }}
 
   fixture-pre-ci:
     name: fixture (pre-ci script)
@@ -176,6 +184,7 @@ jobs:
     with:
       working-directory: test/fixture
       pre-ci-script: scripts/pre-ci
+      main-red-issue: false
 
   # The one required check. A skipped required check counts as passed, so the
   # suites are never required themselves: this job decides. It passes when the
@@ -201,3 +210,20 @@ jobs:
             exit 1
           }
           echo "Every suite succeeded."
+
+  # One issue while this workflow is red on main, a tag or a dispatch on main;
+  # the next green run closes it. It reports the gate and is not part of it.
+  main-red:
+    name: main red issue
+    needs: gate
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./main-red-issue
+        with:
+          failed: ${{ needs.gate.result != 'success' }}
