@@ -143,6 +143,19 @@ GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=
   "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
 expect "no flakes: report does nothing" 0 "$(grep -c . "$tmp/gh.log")"
 
+# A repository where Actions may not open pull requests: the branch is still
+# written, and the step warns with a compare link instead of failing.
+: >"$tmp/gh.log"
+mkdir -p "$tmp/report/leg-2"
+printf 'c_test.exs\tC\ttest third\tleg 2\thttps://x/runs/2\n' >"$tmp/report/leg-2/flakes.tsv"
+sed -i 's|^  "api repos/o/r/pulls "\*) echo "https://x/pull/10" ;;|  "api repos/o/r/pulls "*) exit 1 ;;|' "$tmp/bin/gh"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t \
+  FLAKY_AUTO_MERGE=true "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "no pull request allowed: report still exits 0" 0 "$?"
+expect "the list is still written" 1 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
+expect "it warns with a compare link" 1 "$(grep -c '^::warning::Could not open the quarantine pull request.*compare/main...flaky-quarantine' "$tmp/report.log")"
+expect "no auto-merge without a pull request" 0 "$(grep -c '^pr merge' "$tmp/gh.log")"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "all passed"; else echo "$failures failed"; fi
 [ "$failures" -eq 0 ]

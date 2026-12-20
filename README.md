@@ -414,6 +414,9 @@ jobs:
 **Tokens.** A pull request opened or pushed with the workflow's own `GITHUB_TOKEN` starts no workflows, so its
 required checks never report. Pass a bot's token as `pr-token`, or, if your CI workflow has a `workflow_dispatch`
 trigger and its checks are the required ones, set `dispatch-workflow` so the branch's commit gets them that way.
+Opening a pull request with `GITHUB_TOKEN` at all needs the repository setting that lets GitHub Actions create pull
+requests. When the pull request cannot be opened, the branch is still written and the step warns with a link to
+open it by hand.
 
 **The gate.** `flaky-rerun` changes a leg's result only from red to green, and only when every failed test passed
 on its rerun; the report job is not a required check. A merge queue or `main` run treats a flake the same way: the
