@@ -72,7 +72,7 @@ runs:
     # A failed upload costs a later run its dedupe, never correctness.
     - if: steps.decide.outputs.marker != ''
       continue-on-error: true
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ steps.decide.outputs.marker }}
         path: ${{ runner.temp }}/tree-dedupe/marker.json

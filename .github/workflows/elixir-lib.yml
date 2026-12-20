@@ -78,7 +78,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - id: beam
         uses: erlef/setup-beam@v1
@@ -88,7 +88,7 @@ jobs:
 
       # _build is only valid for the compiler that wrote it, so both versions
       # ride the key.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ${{ inputs.working-directory }}/deps

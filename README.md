@@ -99,7 +99,7 @@ jobs:
       skip: ${{ steps.dedupe.outputs.skip }}
       vouching-run: ${{ steps.dedupe.outputs.vouching-run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: dedupe
         uses: lukegalea/ci-kit/tree-dedupe@v1
         with:
@@ -111,7 +111,7 @@ jobs:
     if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: make lint
 
   test:
@@ -122,7 +122,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: make test SHARD=${{ matrix.shard }}
 
   # ... and this job, the only required check, turns that skip into a red X.
