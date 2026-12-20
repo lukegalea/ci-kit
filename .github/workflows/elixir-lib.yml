@@ -8,7 +8,9 @@
 #
 # Steps: checkout, setup-beam, deps and _build cache, mix deps.get, then the
 # static checks (format, compile with warnings as errors, credo --strict when
-# credo is a dependency), then mix test. A repository that keeps its static
+# credo is a dependency), then mix test, then the dependency audit (dep-audit:
+# a warning on a pull request, a failure on every other event). A repository
+# that keeps its static
 # checks in one script (so a pre-push hook and CI run the same list) passes
 # pre-ci-script, and that script runs instead of the fixed static steps.
 name: elixir-lib
@@ -46,6 +48,18 @@ on:
         description: Directory of the Mix project inside the repository.
         type: string
         default: "."
+      audit:
+        description: >-
+          Run the dependency audit (mix hex.audit, and mix deps.audit when
+          mix_audit is present) after the tests.
+        type: boolean
+        default: true
+      audit-mode:
+        description: >-
+          dep-audit's mode. auto: a warning on a pull request (unless it brings
+          the flagged version in), a failure on every other event.
+        type: string
+        default: auto
 
 permissions:
   contents: read
@@ -127,3 +141,15 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           mix test $EXTRA_TEST_ARGS
+
+      # Last, and whatever came before, so a red run still says whether the
+      # lock has an advisory. No pull request comment: a called workflow cannot
+      # ask for pull-requests write without every caller granting it. The
+      # warning and the step summary say it instead.
+      - if: ${{ !cancelled() && inputs.audit }}
+        name: Dependency audit
+        uses: lukegalea/ci-kit/dep-audit@30c5a62011742ec9a6706b5ef5c07c3e1370f0ae  # v1.1.0
+        with:
+          mode: ${{ inputs.audit-mode }}
+          working-directory: ${{ inputs.working-directory }}
+          comment: "false"
