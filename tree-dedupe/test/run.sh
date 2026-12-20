@@ -58,6 +58,34 @@ expect "one failed matrix leg does not vouch" \
 expect "this run does not vouch for itself" "it is this run" \
   "$(vouch "$(cat "$fx/run-green.json")" "$(cat "$fx/jobs-green.json")" test .github/workflows/ci.yml octo/widget 101)"
 
+# --- marker_ok -----------------------------------------------------------------
+T=aaaa1111
+push_run='{"id": 101, "event": "push", "head_sha": "c0ffee"}'
+pr_run='{"id": 101, "event": "pull_request", "head_sha": "beef01"}'
+mk() { # tree sha event run-id
+  jq -nc --arg t "$1" --arg s "$2" --arg e "$3" --arg r "https://github.com/octo/widget/actions/runs/$4" \
+    '{tree: $t, sha: $s, event: $e, run: $r}'
+}
+expect "marker of this tree and run vouches" ok "$(marker_ok "$(mk $T c0ffee push 101)" $T "$push_run")"
+expect "pull request marker: the merge commit is not checked" ok \
+  "$(marker_ok "$(mk $T 0dd5a1 pull_request 101)" $T "$pr_run")"
+expect "marker of another tree does not vouch" "its marker records tree bbbb2222, not $T" \
+  "$(marker_ok "$(mk bbbb2222 c0ffee push 101)" $T "$push_run")"
+expect "marker with no tree does not vouch" "its marker records tree none, not $T" \
+  "$(marker_ok '{"sha": "c0ffee", "event": "push", "run": "https://github.com/octo/widget/actions/runs/101"}' $T "$push_run")"
+expect "marker written by another run does not vouch" \
+  "its marker was written by https://github.com/octo/widget/actions/runs/1101, not run 101" \
+  "$(marker_ok "$(mk $T c0ffee push 1101)" $T "$push_run")"
+expect "marker of another event does not vouch" \
+  "its marker records event pull_request, but the run is a push run" \
+  "$(marker_ok "$(mk $T c0ffee pull_request 101)" $T "$push_run")"
+expect "push marker of another commit does not vouch" \
+  "its marker records commit d00d, but the run tested c0ffee" \
+  "$(marker_ok "$(mk $T d00d push 101)" $T "$push_run")"
+expect "a marker that is not JSON does not vouch" "its marker is not a JSON object" \
+  "$(marker_ok 'not json' $T "$push_run")"
+expect "an empty marker does not vouch" "its marker is not a JSON object" "$(marker_ok '' $T "$push_run")"
+
 # --- tree-dedupe.sh end to end -----------------------------------------------
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -74,19 +102,31 @@ cat >"$work/bin/curl" <<'EOF'
 url="${*: -1}"
 echo "$url" >>"$STUB/urls.log"
 case "$url" in
-  */actions/artifacts\?*) f=artifacts ;;
-  */actions/runs/*/jobs\?*) id="${url%/jobs\?*}"; f="jobs-${id##*/}" ;;
-  */actions/runs/*) f="run-${url##*/}" ;;
+  */actions/artifacts/*/zip) id="${url%/zip}"; f="artifact-${id##*/}.zip" ;;
+  */actions/artifacts\?*) f=artifacts.json ;;
+  */actions/runs/*/jobs\?*) id="${url%/jobs\?*}"; f="jobs-${id##*/}.json" ;;
+  */actions/runs/*) f="run-${url##*/}.json" ;;
   *) exit 22 ;;
 esac
-[ -f "$STUB/$f.json" ] || exit 22
-cat "$STUB/$f.json"
+[ -f "$STUB/$f" ] || exit 22
+cat "$STUB/$f"
 EOF
 chmod +x "$work/bin/curl"
 
-# scenario NAME EVENT REF REQUIRED [run_id:run_fixture:jobs_fixture ...]
+# zip_marker ZIP JSON: an artifact download holding marker.json.
+zip_marker() {
+  python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("marker.json", sys.argv[2])' "$1" "$2"
+}
+
+# scenario NAME EVENT REF REQUIRED [run_id:run_fixture:jobs_fixture[:marker] ...]
 # Runs tree-dedupe.sh with the given earlier runs of the tree and leaves its
-# outputs in $work/NAME/out.
+# outputs in $work/NAME/out. Each run gets head_sha c0ffee and a marker
+# artifact (id run_id + 5000). The marker is, by its optional kind: good (the
+# default: this tree, the run's commit, event and URL), wrong-tree, wrong-run,
+# wrong-sha, garbage, missing (the download fails) or expired (listed as
+# expired, never downloaded).
 scenario() {
   local name="$1" event="$2" ref="$3" required="$4"
   shift 4
@@ -95,14 +135,32 @@ scenario() {
   : >"$dir/out"
   : >"$dir/summary"
   if [ "$#" -gt 0 ]; then
-    local ids=()
+    local rows=()
     for spec in "$@"; do
-      IFS=: read -r id runf jobsf <<<"$spec"
-      ids+=("$id")
-      jq --argjson id "$id" '.id = $id' "$fx/run-$runf.json" >"$dir/run-$id.json"
+      IFS=: read -r id runf jobsf kind <<<"$spec"
+      kind="${kind:-good}"
+      rows+=("$id $kind")
+      jq --argjson id "$id" '.id = $id | .head_sha = "c0ffee"' "$fx/run-$runf.json" >"$dir/run-$id.json"
       cp "$fx/jobs-$jobsf.json" "$dir/jobs-$id.json"
+      local m_tree="$tree" m_sha=c0ffee m_run="$id" m_event
+      m_event="$(jq -r .event "$fx/run-$runf.json")"
+      case "$kind" in
+        wrong-tree) m_tree=0123456789abcdef ;;
+        wrong-run) m_run=7 ;;
+        wrong-sha) m_sha=d00d ;;
+      esac
+      case "$kind" in
+        missing | expired) ;;
+        garbage) zip_marker "$dir/artifact-$((id + 5000)).zip" "not json" ;;
+        *)
+          zip_marker "$dir/artifact-$((id + 5000)).zip" "$(jq -nc --arg t "$m_tree" --arg s "$m_sha" --arg e "$m_event" \
+            --arg r "https://github.com/octo/widget/actions/runs/$m_run" '{tree: $t, sha: $s, event: $e, run: $r}')"
+          ;;
+      esac
     done
-    printf '%s\n' "${ids[@]}" | jq -R 'tonumber' | jq -s '{artifacts: map({workflow_run: {id: .}})}' >"$dir/artifacts.json"
+    printf '%s\n' "${rows[@]}" |
+      jq -R 'split(" ") | {id: ((.[0] | tonumber) + 5000), workflow_run: {id: (.[0] | tonumber)}, expired: (.[1] == "expired")}' |
+      jq -s '{artifacts: .}' >"$dir/artifacts.json"
   elif [ "$name" != api-error ]; then
     echo '{"artifacts": []}' >"$dir/artifacts.json"
   fi
@@ -171,6 +229,30 @@ expect "e2e: ...and it is the older run" https://github.com/octo/widget/actions/
 
 scenario self push refs/heads/main test 999:green:green
 expect "e2e: this run's own marker does not vouch" false "$(output self skip)"
+
+# The marker inside the artifact, not its name, decides.
+for kind in wrong-tree wrong-run wrong-sha garbage missing expired; do
+  scenario "marker-$kind" push refs/heads/main test "101:green:green:$kind"
+  expect "e2e: marker $kind -> no skip" false "$(output "marker-$kind" skip)"
+  expect "e2e: marker $kind -> this run leaves its own marker" "$marker" "$(output "marker-$kind" marker)"
+done
+expect "e2e: a wrong tree is named in the reason" \
+  "earlier runs of this tree do not vouch for it: run 101: its marker records tree 0123456789abcdef, not $tree; running in full" \
+  "$(output marker-wrong-tree reason)"
+expect "e2e: an unreadable marker is named in the reason" \
+  "earlier runs of this tree do not vouch for it: run 101: its marker could not be read; running in full" \
+  "$(output marker-missing reason)"
+if grep -q "artifacts/5101/zip" "$work/marker-expired/urls.log"; then
+  fail "e2e: an expired marker is not downloaded"
+else
+  pass "e2e: an expired marker is not downloaded"
+fi
+expect "e2e: a full run records the commit it checked out" \
+  "$(git -C "$work/repo" rev-parse HEAD)" "$(output new-tree commit)"
+
+scenario forged-newest push refs/heads/main test 101:green:green 102:green:green:wrong-tree
+expect "e2e: an older run vouches when the newest marker is forged" true "$(output forged-newest skip)"
+expect "e2e: ...and it is the older run" https://github.com/octo/widget/actions/runs/101 "$(output forged-newest vouching-run)"
 
 scenario api-error push refs/heads/main test
 expect "e2e: API error -> no skip (fails open)" false "$(output api-error skip)"

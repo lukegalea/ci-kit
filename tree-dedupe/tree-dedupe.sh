@@ -18,6 +18,7 @@ skip=false
 vouching=""
 marker=""
 tree=""
+commit=""
 
 finish() {
   local reason="$1"
@@ -26,6 +27,7 @@ finish() {
   out tree "$tree"
   out vouching-run "$vouching"
   out marker "$marker"
+  out commit "$commit"
   echo "tree-dedupe: skip=$skip: $reason"
   {
     echo "### tree-dedupe"
@@ -54,6 +56,8 @@ if ! tree="$(git -C "${TD_PATH:-.}" rev-parse 'HEAD^{tree}' 2>/dev/null)"; then
   finish "no git checkout at ${TD_PATH:-.} to read the tree from; running in full"
 fi
 
+commit="$(git -C "${TD_PATH:-.}" rev-parse HEAD)"
+
 # From here on this run tests the tree in full unless a voucher turns up, so it
 # leaves a marker that a later run of the same tree can find.
 marker="$(marker_name "$wf" "$tree")"
@@ -66,26 +70,45 @@ if ! artifacts="$(api "actions/artifacts?name=$marker&per_page=100")"; then
   finish "could not list earlier runs of this tree (API error); running in full"
 fi
 
+# "run:artifact" per earlier run, newest run first, one (its newest) marker each.
 candidates="$(jq -r --arg self "$GITHUB_RUN_ID" \
-  '[.artifacts[].workflow_run.id | tostring | select(. != $self)] | unique | map(tonumber) | sort | reverse | .[]' \
+  '[.artifacts[] | select((.expired // false) | not) | {run: .workflow_run.id, id}
+    | select((.run | tostring) != $self)]
+   | group_by(.run) | map(max_by(.id)) | sort_by(.run) | reverse | .[] | "\(.run):\(.id)"' \
   <<<"$artifacts" | head -n "${TD_MAX_CANDIDATES:-10}")"
 
 if [ -z "$candidates" ]; then
   finish "no earlier run of $wf tested tree $tree; running in full"
 fi
 
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
 reasons=""
-for id in $candidates; do
+for spec in $candidates; do
+  id="${spec%%:*}"
+  artifact="${spec#*:}"
   # Only the fields vouch reads: a full jobs response (every step of every job)
   # passes 128 KiB on a workflow with a few dozen jobs, and one argument that
   # long is more than the kernel lets jq take.
   if ! run="$(api "actions/runs/$id" |
-    jq -c '{id, status, conclusion, path, html_url, head_repository: {full_name: .head_repository.full_name}}')" ||
+    jq -c '{id, status, conclusion, path, html_url, event, head_sha, head_repository: {full_name: .head_repository.full_name}}')" ||
     ! jobs="$(api "actions/runs/$id/jobs?filter=latest&per_page=100" | jq -c '{jobs: [.jobs[] | {name, conclusion}]}')"; then
     reasons+=" run $id: lookup failed;"
     continue
   fi
   verdict="$(vouch "$run" "$jobs" "${TD_JOBS_REQUIRED:-}" "$wf" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+  # The artifact's name only says which tree the run claims; the marker inside
+  # records what it tested. A marker that cannot be read does not vouch.
+  if [ "$verdict" = ok ]; then
+    rm -f "$scratch/marker.zip"
+    if ! api "actions/artifacts/$artifact/zip" >"$scratch/marker.zip" ||
+      ! content="$(unzip -p "$scratch/marker.zip" marker.json 2>/dev/null)"; then
+      verdict="its marker could not be read"
+    else
+      verdict="$(marker_ok "$content" "$tree" "$run")"
+    fi
+  fi
   if [ "$verdict" = ok ]; then
     skip=true
     marker=""

@@ -57,15 +57,18 @@ runs:
         TD_PATH: ${{ inputs.path }}
       run: '"$GITHUB_ACTION_PATH/tree-dedupe.sh"'
 
-    # The marker says "this run tested this tree in full". Only a run that did
-    # not skip writes one, so a skipped run can never vouch for a later one.
+    # The marker says "this run tested this tree in full": the tree and commit
+    # of the checkout, the event and the run. A later run vouches on these, not
+    # on the artifact's name. Only a run that did not skip writes one, so a
+    # skipped run can never vouch for a later one.
     - if: steps.decide.outputs.marker != ''
       shell: bash
       env:
         TD_TREE: ${{ steps.decide.outputs.tree }}
+        TD_COMMIT: ${{ steps.decide.outputs.commit }}
       run: |
         mkdir -p "$RUNNER_TEMP/tree-dedupe"
-        jq -n --arg tree "$TD_TREE" --arg sha "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" \
+        jq -n --arg tree "$TD_TREE" --arg sha "$TD_COMMIT" --arg event "$GITHUB_EVENT_NAME" \
           --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
           '{tree: $tree, sha: $sha, event: $event, run: $run}' >"$RUNNER_TEMP/tree-dedupe/marker.json"
 
