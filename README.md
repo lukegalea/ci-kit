@@ -10,6 +10,8 @@ Small GitHub Actions building blocks for keeping CI fast without letting red cod
   there): a warning and one comment on a pull request, a red step on the merge queue, a push, a tag or a schedule.
 - **`dep-bump`** and **`dep-bump/publish`**: a scheduled job that audits the default branch and opens one pull
   request running `mix deps.update` for the flagged packages only.
+- **`flaky-rerun`**, **`flaky-report`** and **`flaky-nightly`**: rerun an ExUnit leg's failed tests once,
+  report and quarantine the tests that fail and then pass, and run the quarantined tests nightly.
 
 ```yaml
 uses: lukegalea/ci-kit/tree-dedupe@v1
@@ -17,6 +19,9 @@ uses: lukegalea/ci-kit/.github/workflows/elixir-lib.yml@v1
 uses: lukegalea/ci-kit/dep-audit@v1
 uses: lukegalea/ci-kit/dep-bump@v1
 uses: lukegalea/ci-kit/dep-bump/publish@v1
+uses: lukegalea/ci-kit/flaky-rerun@v1
+uses: lukegalea/ci-kit/flaky-report@v1
+uses: lukegalea/ci-kit/flaky-nightly@v1
 ```
 
 `v1` moves with compatible releases; pin a full tag (`v1.0.0`) or a commit SHA if you want it fixed.
@@ -317,6 +322,124 @@ all needs the repository setting that lets Actions create pull requests.
 | `auto-merge` | `off` |
 | `git-user-name`, `git-user-email` | `github-actions[bot]` |
 
+## Flaky tests: flaky-rerun, flaky-report, flaky-nightly
+
+A test that fails and then passes on the same code is flaky. Left alone it turns unrelated changes red, and people
+learn to press "re-run". These three actions instead rerun it once, let the leg pass, and put the test in
+quarantine with an issue, so it stops failing runs and someone can fix it.
+
+1. **`flaky-rerun`** (in each test leg) runs your test command. If it fails, it reads the failed tests from ExUnit's
+   failure manifest and runs `<command> --failed` once, so a leg reruns only its own failures. If the rerun passes,
+   the step passes, and each test that failed and then passed is a flake: annotated, listed in the step summary and
+   uploaded as a `flaky-tests-*` artifact. If the rerun fails, the step stays red. It does not rerun at all, and
+   stays red, when the failure is not a list of failed tests (the suite did not load, the command crashed) or when
+   more than `max-reruns` tests failed (default 10: that is not flakiness).
+2. **`flaky-report`** (one job after the legs, `if: always()`) opens one issue per flaky test, labelled
+   `flaky-test` and titled `Flaky test: <file>: <test name>`, or comments on the open one with the run's link. Then
+   it opens one pull request (branch `flaky-quarantine`) that adds the tests to the quarantine list, or adds to
+   that pull request while it is open.
+3. The **quarantine list** (`test/flaky_tests.tsv`) has one test per line: file, test name, issue, date added,
+   tab-separated. The test helper excludes its tests (below), so a merged entry stops the test from running.
+   Releasing a test is a human change: fix it and delete its line.
+4. **`flaky-nightly`** (a scheduled workflow) runs the quarantined tests with `--only test:<name>` and comments the
+   result on each issue, with how many nights in a row it has passed.
+
+### The test helper
+
+```elixir
+# Quarantined flaky tests (test/flaky_tests.tsv): excluded from every run. The
+# nightly job selects them with `--only test:<name>`, which wins over this.
+flaky =
+  for line <- String.split(File.read!("test/flaky_tests.tsv"), "\n"),
+      not String.starts_with?(line, "#"),
+      [_file, name | _] <- [String.split(line, "\t")],
+      do: {:test, name}
+
+ExUnit.start(exclude: [:integration] ++ flaky)
+```
+
+Two limits of ExUnit's filters to know:
+
+- **Include wins over exclude.** A leg that runs with `--include <tag>` or `--only <tag>` still runs a quarantined
+  test that carries that tag. Select such tests some other way in the legs that should honour the quarantine (for
+  example an environment variable the test helper reads to decide whether to exclude the tag).
+- **The filter matches the test's name**, not its module: another module's test with exactly the same name
+  (`describe` included) is excluded too.
+
+### The workflow
+
+```yaml
+jobs:
+  test:
+    strategy:
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      # ... checkout, toolchain, database ...
+      - uses: lukegalea/ci-kit/flaky-rerun@v1
+        with:
+          command: mix test --partitions 3
+        env:
+          MIX_TEST_PARTITION: ${{ matrix.part }}
+
+  flaky-report:
+    needs: test
+    # Also after a red leg: another leg's flakes are still flakes.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write # only for dispatch-workflow
+    steps:
+      - uses: lukegalea/ci-kit/flaky-report@v1
+        with:
+          pr-token: ${{ secrets.BOT_TOKEN }}
+          auto-merge: "true"
+```
+
+| input of `flaky-report` | default | |
+|---|---|---|
+| `github-token` | `github.token` | for the issues |
+| `pr-token` | `github.token` | for the branch and the pull request |
+| `list` | `test/flaky_tests.tsv` | |
+| `label` | `flaky-test` | |
+| `branch` | `flaky-quarantine` | |
+| `base` | the default branch | |
+| `pr-title` | `test: quarantine flaky tests` | |
+| `auto-merge` | `false` | arm auto-merge (squash) |
+| `dispatch-workflow` | empty | a workflow to dispatch on the branch after each update |
+
+**Tokens.** A pull request opened or pushed with the workflow's own `GITHUB_TOKEN` starts no workflows, so its
+required checks never report. Pass a bot's token as `pr-token`, or, if your CI workflow has a `workflow_dispatch`
+trigger and its checks are the required ones, set `dispatch-workflow` so the branch's commit gets them that way.
+
+**The gate.** `flaky-rerun` changes a leg's result only from red to green, and only when every failed test passed
+on its rerun; the report job is not a required check. A merge queue or `main` run treats a flake the same way: the
+rerun passed, so the leg passes, and the flake is recorded.
+
+The nightly job needs the same environment as a test leg (database and so on):
+
+```yaml
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  quarantined:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # ... checkout, toolchain, database ...
+      - uses: lukegalea/ci-kit/flaky-nightly@v1
+        with:
+          command: mix test
+```
+
 ## How this repository tests itself
 
 `.github/workflows/ci.yml` uses both parts on itself, with the gate pattern above:
@@ -330,6 +453,10 @@ all needs the repository setting that lets Actions create pull requests.
   brings in, the comment found again by its marker, and `dep-bump` updating only the flagged packages;
 - `dep-audit (live advisory)`: a real `mix hex.audit` on `test/fixture-advisory`, which locks a package with a
   published advisory: advisory mode passes and comments, blocking mode fails;
+- `flaky`: `flaky/test/run.sh`, which checks the scripts' functions, runs `flaky-rerun`'s and `flaky-nightly`'s
+  scripts against the fixture's demo tests (a test that fails once passes as a flake; a test that always fails, too
+  many failures and a crash stay red; the quarantined test is excluded and the nightly runs it) and `flaky-report`'s
+  against a stubbed `gh`; then the `flaky-rerun` action itself on both demo tests;
 - `fixture (...)`: the reusable workflow against the tiny Mix project in `test/fixture`, once with the fixed steps
   and Postgres, once with a `pre-ci-script`;
 - `gate`: the only required check.

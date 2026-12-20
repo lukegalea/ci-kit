@@ -1,0 +1,63 @@
+name: flaky-rerun
+description: >-
+  Run an ExUnit test command and, when it fails, rerun only the failed tests
+  once (mix test --failed). Tests that fail and then pass are flakes: the step
+  passes, and they are annotated, summarised and uploaded for flaky-report. A
+  rerun that fails keeps the step red.
+author: Luke Galea
+
+inputs:
+  command:
+    description: >-
+      The test command, evaluated by bash, for example
+      `mix test $(cat shard.txt)`. `--failed` is appended for the rerun, so end
+      it with mix test's own arguments, not a pipe.
+    required: true
+  log-file:
+    description: A file that receives the output of both runs (appended), for steps that parse it.
+    default: ""
+  max-reruns:
+    description: >-
+      Rerun only when at most this many tests failed. More failures than this
+      are not flakiness, and the step stays red without a rerun.
+    default: "10"
+  label:
+    description: What to call this leg in reports and issues. Defaults to the job id.
+    default: ""
+  working-directory:
+    description: Directory of the Mix project.
+    default: "."
+  upload:
+    description: "'true' to upload the flakes as an artifact named flaky-tests-* for flaky-report."
+    default: "true"
+
+outputs:
+  reran:
+    description: "'true' when the command failed and the failed tests were rerun."
+    value: ${{ steps.run.outputs.reran }}
+  flakes:
+    description: How many tests failed and then passed.
+    value: ${{ steps.run.outputs.flakes }}
+  flakes-file:
+    description: "The flakes, one per line: file, module, test name, label, run URL (tab-separated)."
+    value: ${{ steps.run.outputs.flakes-file }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        FLAKY_COMMAND: ${{ inputs.command }}
+        FLAKY_LOG: ${{ inputs.log-file }}
+        FLAKY_MAX: ${{ inputs.max-reruns }}
+        FLAKY_LABEL: ${{ inputs.label }}
+      run: '"$GITHUB_ACTION_PATH/../flaky/rerun.sh"'
+
+    - if: steps.run.outputs.flakes != '0' && inputs.upload == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.run.outputs.artifact-name }}
+        path: ${{ steps.run.outputs.flakes-file }}
+        retention-days: 7
