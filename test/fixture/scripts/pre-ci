@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The fixture's static checks, defined once: a pre-push hook and CI both run this.
+set -euo pipefail
+echo "pre-ci: format and compile"
+mix format --check-formatted
+mix compile --warnings-as-errors

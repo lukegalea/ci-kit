@@ -1,0 +1,85 @@
+name: tree-dedupe
+description: >-
+  Skip a run when a green run of the same workflow already tested the same git
+  tree. Use it in a first job and gate the heavy jobs on its skip output.
+author: Luke Galea
+
+inputs:
+  github-token:
+    description: Token that can read this repository's Actions runs (permissions actions read).
+    default: ${{ github.token }}
+  workflow:
+    description: >-
+      Workflow file whose runs may vouch, as a path such as .github/workflows/ci.yml.
+      Defaults to the calling workflow.
+    default: ""
+  jobs-required:
+    description: >-
+      Job names (comma- or newline-separated) that must have succeeded in the
+      vouching run. A name also matches its matrix legs ("test (1)") and the
+      jobs of a reusable workflow it calls ("test / unit"). Leave empty to
+      accept any run that concluded success.
+    default: ""
+  max-candidates:
+    description: How many earlier runs of the same tree to inspect, newest first.
+    default: "10"
+  path:
+    description: The git checkout whose HEAD tree is compared.
+    default: "."
+  retention-days:
+    description: How long the marker artifact of a full run is kept.
+    default: "14"
+
+outputs:
+  skip:
+    description: "'true' when a green run of the same tree vouches for this one, else 'false'."
+    value: ${{ steps.decide.outputs.skip }}
+  reason:
+    description: Why the run skipped or did not.
+    value: ${{ steps.decide.outputs.reason }}
+  tree:
+    description: The git tree of HEAD.
+    value: ${{ steps.decide.outputs.tree }}
+  vouching-run:
+    description: URL of the run that vouched, when skip is 'true'.
+    value: ${{ steps.decide.outputs.vouching-run }}
+
+runs:
+  using: composite
+  steps:
+    - id: decide
+      shell: bash
+      env:
+        TD_TOKEN: ${{ inputs.github-token }}
+        TD_WORKFLOW: ${{ inputs.workflow }}
+        TD_JOBS_REQUIRED: ${{ inputs.jobs-required }}
+        TD_MAX_CANDIDATES: ${{ inputs.max-candidates }}
+        TD_PATH: ${{ inputs.path }}
+      run: '"$GITHUB_ACTION_PATH/tree-dedupe.sh"'
+
+    # The marker says "this run tested this tree in full". Only a run that did
+    # not skip writes one, so a skipped run can never vouch for a later one.
+    - if: steps.decide.outputs.marker != ''
+      shell: bash
+      env:
+        TD_TREE: ${{ steps.decide.outputs.tree }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/tree-dedupe"
+        jq -n --arg tree "$TD_TREE" --arg sha "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" \
+          --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          '{tree: $tree, sha: $sha, event: $event, run: $run}' >"$RUNNER_TEMP/tree-dedupe/marker.json"
+
+    # A failed upload costs a later run its dedupe, never correctness.
+    - if: steps.decide.outputs.marker != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.decide.outputs.marker }}
+        path: ${{ runner.temp }}/tree-dedupe/marker.json
+        retention-days: ${{ inputs.retention-days }}
+        overwrite: true
+        if-no-files-found: error
+
+branding:
+  icon: skip-forward
+  color: green
