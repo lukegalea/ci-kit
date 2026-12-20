@@ -1,0 +1,72 @@
+name: dep-bump/publish
+description: >-
+  The second half of a scheduled dependency bump, in a job that runs no mix:
+  put the mix.lock dep-bump uploaded on one branch, and open or update its pull
+  request. Never merges; arms auto-merge only when asked.
+author: Luke Galea
+
+inputs:
+  token:
+    description: >-
+      Token that pushes the branch and opens the pull request (contents and
+      pull-requests write). A pull request opened with the default
+      GITHUB_TOKEN starts no workflows, so required checks never report on
+      it: pass a personal access token or a GitHub App token.
+    default: ${{ github.token }}
+  branch:
+    description: The one branch (and so the one pull request) of the bump.
+    default: dep-bump/advisories
+  base:
+    description: Base branch. Defaults to the repository's default branch.
+    default: ""
+  working-directory:
+    description: Directory of the Mix project inside the repository.
+    default: "."
+  artifact-name:
+    description: Name of the artifact dep-bump uploaded.
+    default: dep-bump
+  title:
+    description: Pull request title and commit subject.
+    default: Bump dependencies with security advisories
+  labels:
+    description: Labels to add, comma-separated (left off when missing).
+    default: ""
+  auto-merge:
+    description: >-
+      off (default), or arm auto-merge: squash, merge or rebase, or queue for
+      a branch with a merge queue. Only where your repository already merges
+      dependency pull requests on green.
+    default: "off"
+  git-user-name:
+    description: Commit author name.
+    default: github-actions[bot]
+  git-user-email:
+    description: Commit author email; a pull request holding commits by anyone else is never rewritten.
+    default: 41898282+github-actions[bot]@users.noreply.github.com
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/dep-bump-in
+
+    - uses: actions/checkout@v7
+      with:
+        token: ${{ inputs.token }}
+        ref: ${{ inputs.base }}
+
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        DB_IN: ${{ runner.temp }}/dep-bump-in
+        DB_BRANCH: ${{ inputs.branch }}
+        DB_BASE: ${{ inputs.base }}
+        DB_LOCK_PATH: ${{ inputs.working-directory == '.' && 'mix.lock' || format('{0}/mix.lock', inputs.working-directory) }}
+        DB_TITLE: ${{ inputs.title }}
+        DB_LABELS: ${{ inputs.labels }}
+        DB_AUTO_MERGE: ${{ inputs.auto-merge }}
+        DB_GIT_NAME: ${{ inputs.git-user-name }}
+        DB_GIT_EMAIL: ${{ inputs.git-user-email }}
+      run: '"$GITHUB_ACTION_PATH/../dep-bump.sh" publish'

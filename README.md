@@ -1,15 +1,22 @@
 # ci-kit
 
-Two small GitHub Actions building blocks for keeping CI fast without letting red code merge.
+Small GitHub Actions building blocks for keeping CI fast without letting red code merge.
 
 - **`tree-dedupe`**: a composite action that lets a run skip its heavy jobs when a green run of the same
   workflow already tested the same git **tree**.
 - **`elixir-lib.yml`**: a reusable workflow that checks an Elixir library in one job on one toolchain:
   format, compile with warnings as errors, credo, tests.
+- **`dep-audit`**: a composite action that runs `mix hex.audit` (and `mix deps.audit` when mix_audit is
+  there): a warning and one comment on a pull request, a red step on the merge queue, a push, a tag or a schedule.
+- **`dep-bump`** and **`dep-bump/publish`**: a scheduled job that audits the default branch and opens one pull
+  request running `mix deps.update` for the flagged packages only.
 
 ```yaml
 uses: lukegalea/ci-kit/tree-dedupe@v1
 uses: lukegalea/ci-kit/.github/workflows/elixir-lib.yml@v1
+uses: lukegalea/ci-kit/dep-audit@v1
+uses: lukegalea/ci-kit/dep-bump@v1
+uses: lukegalea/ci-kit/dep-bump/publish@v1
 ```
 
 `v1` moves with compatible releases; pin a full tag (`v1.0.0`) or a commit SHA if you want it fixed.
@@ -195,6 +202,115 @@ cannot drift.
 The caller's job shows up as `<caller job> / lint and test`, which is the name to give `tree-dedupe`'s
 `jobs-required` (or just the caller job's name: `lib` matches `lib / lint and test`).
 
+## dep-audit
+
+A new advisory against a package you already lock is news about the world, not about the pull request in front
+of you. Failing every open pull request on it at once teaches people to ignore red. So `dep-audit` splits by
+event:
+
+| event | an advisory or retired package |
+|---|---|
+| `pull_request` | a warning annotation, a step-summary line and one pull request comment; the step stays green |
+| `pull_request`, when the pull request itself locks the flagged version and the base branch does not | the step fails |
+| `merge_group`, `push`, tags, `schedule`, anything else | the step fails |
+
+So nothing with an advisory reaches the default branch through a merge queue, a pull request cannot bring one in,
+and a red default branch (or scheduled run) still says "bump this".
+
+```yaml
+- run: mix deps.get
+- uses: lukegalea/ci-kit/dep-audit@v1
+  # with: mode: auto (the default), advisory or blocking
+```
+
+The comment is found again by a hidden marker and updated on each run; when the advisory is gone it says so. It
+needs `pull-requests: write`; without it (a fork's pull request) the step warns and carries on. Reading the base
+branch's `mix.lock` needs `contents: read`; if that fails, every flagged package counts as brought in.
+
+| input | default | |
+|---|---|---|
+| `mode` | `auto` | `auto`: advisory on a pull request (unless it brings the version in), blocking otherwise. `advisory`: never fails. `blocking`: fails on any finding |
+| `working-directory` | `.` | the Mix project, after your own setup and `mix deps.get` |
+| `report-file` | empty | report on an audit your own script already ran: a file holding the output of the audits that failed (missing or empty means clean) |
+| `comment` | `true` | keep the pull request comment |
+| `github-token` | `github.token` | |
+
+Outputs: `mode`, `found`, `packages` (space-separated), `introduced`.
+
+**One list of checks.** If your static checks live in one script that both a pre-push hook and CI run, let that
+script run the audit, in advisory mode under the hook and on pull requests (an advisory published upstream should
+not stop a push), writing what failed to a file. Then pass the file as `report-file` from a job with
+`pull-requests: write` that checks out no code. The script stays the one place the audit is defined; the action
+only reports it.
+
+## dep-bump
+
+A daily job that opens the fix: audit the default branch, run `mix deps.update` for the flagged packages only,
+and open (or update) one pull request from one branch. CI decides whether the bump is safe. It never merges.
+
+Two jobs, because `mix deps.update` evaluates code from the new versions: the job that runs mix holds no write
+token, and the job that holds the token runs no mix.
+
+```yaml
+on:
+  schedule: [{cron: "23 6 * * *"}]
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    permissions: {contents: read}
+    outputs:
+      changed: ${{ steps.bump.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with: {elixir-version: "1.20.4", otp-version: "27.3.4"}
+      - run: mix deps.get
+      - id: bump
+        uses: lukegalea/ci-kit/dep-bump@v1
+
+  publish:
+    needs: audit
+    if: always() && needs.audit.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions: {contents: write, pull-requests: write}
+    steps:
+      - uses: lukegalea/ci-kit/dep-bump/publish@v1
+        with:
+          token: ${{ secrets.BUMP_TOKEN }}
+          title: "chore(deps): bump packages with security advisories"
+```
+
+`dep-bump` fails the audit job when the audit flags anything, after uploading the new `mix.lock`, so the scheduled
+run stays red until the fix lands. When `mix deps.update` cannot clear it within the requirements in `mix.exs`, it
+says so and opens nothing.
+
+`dep-bump/publish`:
+
+- uses one branch (`dep-bump/advisories`), so there is never more than one bump pull request;
+- leaves an approved or queued pull request alone (a push would dismiss the approval or drop it from the queue),
+  and one holding a commit by anyone but its own author, so a person's fix on the branch is kept;
+- pushes nothing when the branch already holds the same `mix.lock`;
+- arms auto-merge only when `auto-merge` says so (`squash`, `merge`, `rebase`, or `queue` for a merge queue). Use
+  it only where your repository already merges dependency pull requests on green.
+
+**Token.** A pull request opened with the default `GITHUB_TOKEN` starts no workflows, so its required checks never
+report. Pass a personal access token or a GitHub App token with contents and pull-requests write. Without one, the
+pull request opens but CI does not run until someone pushes to it (or closes and reopens it), and opening it at
+all needs the repository setting that lets Actions create pull requests.
+
+| input | default |
+|---|---|
+| `token` | `github.token` |
+| `branch` | `dep-bump/advisories` |
+| `base` | the default branch |
+| `working-directory` | `.` |
+| `title` | `Bump dependencies with security advisories` |
+| `labels` | empty |
+| `auto-merge` | `off` |
+| `git-user-name`, `git-user-email` | `github-actions[bot]` |
+
 ## How this repository tests itself
 
 `.github/workflows/ci.yml` uses both parts on itself, with the gate pattern above:
@@ -204,6 +320,10 @@ The caller's job shows up as `<caller job> / lint and test`, which is the name t
   script end to end against a stubbed API: skip on a green tree, no skip on a new tree, no skip on a tag,
   `merge_group`, `schedule` or `workflow_dispatch`, no skip when the only earlier run was itself deduped, a failed
   or in-progress or fork run never vouching, failing open on an API error;
+- `unit` also runs `dep-audit/test/run.sh`: the mode for each event, both report formats, what a pull request
+  brings in, the comment found again by its marker, and `dep-bump` updating only the flagged packages;
+- `dep-audit (live advisory)`: a real `mix hex.audit` on `test/fixture-advisory`, which locks a package with a
+  published advisory: advisory mode passes and comments, blocking mode fails;
 - `fixture (...)`: the reusable workflow against the tiny Mix project in `test/fixture`, once with the fixed steps
   and Postgres, once with a `pre-ci-script`;
 - `gate`: the only required check.
