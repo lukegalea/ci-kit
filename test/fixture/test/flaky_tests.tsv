@@ -1,0 +1,6 @@
+# Quarantined flaky tests: one per line, tab-separated: file, test name, issue, date added.
+#
+# CI adds a line when a test fails and then passes when rerun alone. The test
+# helper excludes these tests from every run; a nightly job runs them and
+# comments on their issues. To release a test, fix it and delete its line.
+test/flaky_demo_test.exs	test quarantined: excluded by the list	-	2026-12-20

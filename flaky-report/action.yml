@@ -1,0 +1,66 @@
+name: flaky-report
+description: >-
+  File the flakes the flaky-rerun legs uploaded: one issue per test (label
+  flaky-test; a comment when it flakes again) and one pull request that adds
+  the tests to the quarantine list. Run it in a job after the test legs, with
+  if: always().
+author: Luke Galea
+
+inputs:
+  github-token:
+    description: Token for the issues (issues write).
+    default: ${{ github.token }}
+  pr-token:
+    description: >-
+      Token for the quarantine branch and pull request (contents and
+      pull-requests write). A pull request opened with the workflow's own
+      GITHUB_TOKEN starts no workflows, so its required checks never report:
+      pass a bot's token here, or set dispatch-workflow.
+    default: ${{ github.token }}
+  list:
+    description: The quarantine list, a path in the repository.
+    default: test/flaky_tests.tsv
+  label:
+    description: Label of the issues.
+    default: flaky-test
+  branch:
+    description: Branch of the quarantine pull request.
+    default: flaky-quarantine
+  base:
+    description: Base branch of the pull request. Defaults to the repository's default branch.
+    default: ""
+  pr-title:
+    description: Title of the quarantine pull request.
+    default: "test: quarantine flaky tests"
+  auto-merge:
+    description: "'true' to arm auto-merge (squash) on the pull request; it then merges once its required checks pass."
+    default: "false"
+  dispatch-workflow:
+    description: >-
+      A workflow file (with a workflow_dispatch trigger) to run on the branch
+      after each update, so the pull request's commit gets checks when
+      pr-token cannot trigger workflows.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: flaky-tests-*
+        path: ${{ runner.temp }}/flaky-report
+
+    - shell: bash
+      env:
+        FLAKY_DIR: ${{ runner.temp }}/flaky-report
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        FLAKY_PR_TOKEN: ${{ inputs.pr-token }}
+        FLAKY_LIST: ${{ inputs.list }}
+        FLAKY_LABEL_NAME: ${{ inputs.label }}
+        FLAKY_BRANCH: ${{ inputs.branch }}
+        FLAKY_BASE: ${{ inputs.base }}
+        FLAKY_PR_TITLE: ${{ inputs.pr-title }}
+        FLAKY_AUTO_MERGE: ${{ inputs.auto-merge }}
+        FLAKY_DISPATCH: ${{ inputs.dispatch-workflow }}
+      run: '"$GITHUB_ACTION_PATH/../flaky/report.sh"'

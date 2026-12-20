@@ -1,0 +1,32 @@
+name: flaky-nightly
+description: >-
+  Run the quarantined tests (the quarantine list's tests, with
+  --only test:<name>) and comment each result on the test's issue, with how
+  many nights in a row it has passed. Fails only when the tests could not run.
+author: Luke Galea
+
+inputs:
+  command:
+    description: The test command, evaluated by bash; the files and --only filters are appended.
+    default: mix test
+  list:
+    description: The quarantine list, a path relative to working-directory.
+    default: test/flaky_tests.tsv
+  github-token:
+    description: Token for the issue comments (issues write). Empty to skip the comments.
+    default: ${{ github.token }}
+  working-directory:
+    description: Directory of the Mix project.
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        FLAKY_COMMAND: ${{ inputs.command }}
+        FLAKY_LIST: ${{ inputs.list }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+      run: '"$GITHUB_ACTION_PATH/../flaky/nightly.sh"'
