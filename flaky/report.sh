@@ -129,16 +129,25 @@ $(while IFS=$'\t' read -r file name url; do echo "- \`$file\`: $(md_cell "$name"
 Opened by the flaky-report action. It adds later flakes to this same pull request while it is open. Releasing a test is a human change: fix it and delete its line.
 EOF
     )"
-    pr="$(gh api "repos/$GH_REPO/pulls" -f base="$base" -f head="$branch" -f title="$pr_title" -f body="$body" --jq .html_url)"
-    echo "opened $pr"
+    if pr="$(gh api "repos/$GH_REPO/pulls" -f base="$base" -f head="$branch" -f title="$pr_title" -f body="$body" --jq .html_url)"; then
+      echo "opened $pr"
+    else
+      # Usually the repository does not let GitHub Actions create pull
+      # requests, and no bot token was given. The branch is pushed; a person
+      # opens the pull request from it.
+      pr=""
+      compare="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/compare/$base...$branch?expand=1"
+      echo "::warning::Could not open the quarantine pull request (pass a pr-token that may, or allow GitHub Actions to create pull requests). The branch $branch has the entries: $compare"
+      echo "Open the quarantine pull request by hand: $compare" | summary
+    fi
   else
     gh pr comment "$pr" --body "Added $added more flaky test(s) from ${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${GITHUB_RUN_ID:-}." >/dev/null
     echo "updated $pr"
   fi
-  if [ "${FLAKY_AUTO_MERGE:-false}" = "true" ]; then
+  if [ -n "$pr" ] && [ "${FLAKY_AUTO_MERGE:-false}" = "true" ]; then
     gh pr merge "$pr" --auto --squash || echo "::warning::Could not arm auto-merge on $pr."
   fi
-  if [ -n "${FLAKY_DISPATCH:-}" ]; then
+  if [ -n "$pr" ] && [ -n "${FLAKY_DISPATCH:-}" ]; then
     gh workflow run "$FLAKY_DISPATCH" --ref "$branch" || echo "::warning::Could not dispatch $FLAKY_DISPATCH on $branch."
   fi
 fi
