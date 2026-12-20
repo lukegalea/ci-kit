@@ -183,7 +183,11 @@ One job: checkout, `erlef/setup-beam`, a `deps` and `_build` cache keyed on OTP,
 - `mix format --check-formatted`,
 - `mix compile --warnings-as-errors`,
 - `mix credo --strict` when credo is available in `MIX_ENV=test`,
-- `mix test`.
+- `mix test`,
+- the dependency audit (`dep-audit`, below): a warning on a pull request, a failure on every other event. It runs
+  last and after a failure too, so a red run still says whether the lock has an advisory. It cannot comment on the
+  pull request (a called workflow cannot ask for `pull-requests: write` without every caller granting it), so the
+  warning and the step summary carry it.
 
 | input | default | |
 |---|---|---|
@@ -194,6 +198,8 @@ One job: checkout, `erlef/setup-beam`, a `deps` and `_build` cache keyed on OTP,
 | `extra-test-args` | empty | appended to `mix test` |
 | `pre-ci-script` | empty | a script that runs instead of the format, compile and credo steps |
 | `working-directory` | `.` | the Mix project's directory |
+| `audit` | `true` | run the dependency audit |
+| `audit-mode` | `auto` | `dep-audit`'s mode |
 
 **`pre-ci-script`.** If your repository keeps its static checks in one script so that a pre-push hook and CI run
 the same list (for example `scripts/pre-ci`), pass it here. CI then runs exactly what the hook runs, and the two
