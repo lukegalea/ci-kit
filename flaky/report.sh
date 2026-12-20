@@ -147,7 +147,7 @@ EOF
   if [ -n "$pr" ] && [ "${FLAKY_AUTO_MERGE:-false}" = "true" ]; then
     gh pr merge "$pr" --auto --squash || echo "::warning::Could not arm auto-merge on $pr."
   fi
-  if [ -n "${FLAKY_DISPATCH:-}" ]; then
+  if [ -n "$pr" ] && [ -n "${FLAKY_DISPATCH:-}" ]; then
     gh workflow run "$FLAKY_DISPATCH" --ref "$branch" || echo "::warning::Could not dispatch $FLAKY_DISPATCH on $branch."
   fi
 fi
