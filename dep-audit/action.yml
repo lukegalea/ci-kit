@@ -1,0 +1,71 @@
+name: dep-audit
+description: >-
+  Audit a Mix project's dependencies (mix hex.audit, and mix deps.audit when
+  mix_audit is present). A warning and one pull request comment on a pull
+  request; a failed step everywhere else.
+author: Luke Galea
+
+inputs:
+  mode:
+    description: >-
+      auto (default): advisory on a pull request, unless the pull request
+      itself brings the flagged version in, and blocking on every other event.
+      advisory: report and never fail. blocking: fail on any finding.
+    default: auto
+  working-directory:
+    description: Directory of the Mix project; the audits run there, after your own setup and mix deps.get.
+    default: "."
+  report-file:
+    description: >-
+      Report on an audit your own script already ran instead of running one:
+      the path of a file holding the output of the audits that failed. A
+      missing or empty file means the audit was clean.
+    default: ""
+  comment:
+    description: On a pull request, keep one comment (found again by a hidden marker) in step with the finding.
+    default: "true"
+  github-token:
+    description: >-
+      Token for reading the base branch's mix.lock (contents read) and, when
+      comment is on, for the comment (pull-requests write).
+    default: ${{ github.token }}
+
+outputs:
+  mode:
+    description: The mode applied, advisory or blocking.
+    value: ${{ steps.audit.outputs.mode }}
+  found:
+    description: "'true' when the audit flagged anything."
+    value: ${{ steps.audit.outputs.found }}
+  packages:
+    description: The flagged package names, space-separated.
+    value: ${{ steps.audit.outputs.packages }}
+  introduced:
+    description: On a pull request, the flagged "name version" pairs the base branch does not lock.
+    value: ${{ steps.audit.outputs.introduced }}
+
+runs:
+  using: composite
+  steps:
+    - id: audit
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        DA_MODE: ${{ inputs.mode }}
+        DA_REPORT_FILE: ${{ inputs.report-file }}
+        DA_LOCK_PATH: ${{ inputs.working-directory == '.' && 'mix.lock' || format('{0}/mix.lock', inputs.working-directory) }}
+        DA_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/dep-audit.sh" audit'
+
+    # Runs after a blocking failure too, so a pull request run forced to
+    # blocking still says why on the pull request.
+    - if: >-
+        always() && inputs.comment == 'true' && steps.audit.outputs.found != ''
+        && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      shell: bash
+      env:
+        DA_TOKEN: ${{ inputs.github-token }}
+        DA_PR: ${{ github.event.pull_request.number }}
+        DA_PACKAGES: ${{ steps.audit.outputs.packages }}
+        DA_INTRODUCED: ${{ steps.audit.outputs.introduced }}
+      run: '"$GITHUB_ACTION_PATH/dep-audit.sh" comment'

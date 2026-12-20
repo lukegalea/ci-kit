@@ -1,0 +1,53 @@
+name: dep-bump
+description: >-
+  The first half of a scheduled dependency bump. In your own job, after your
+  setup and mix deps.get: audit, run mix deps.update for the flagged packages
+  only, and upload the new mix.lock for dep-bump/publish. Fails the job when
+  the audit flags anything, so the scheduled run is red until it is fixed.
+author: Luke Galea
+
+inputs:
+  working-directory:
+    description: Directory of the Mix project.
+    default: "."
+  artifact-name:
+    description: Name of the artifact dep-bump/publish downloads.
+    default: dep-bump
+  fail-on-finding:
+    description: Fail the job when the audit flags anything (after the upload).
+    default: "true"
+
+outputs:
+  found:
+    description: "'true' when the audit flagged anything."
+    value: ${{ steps.prepare.outputs.found }}
+  packages:
+    description: The flagged package names, space-separated.
+    value: ${{ steps.prepare.outputs.packages }}
+  changed:
+    description: "'true' when mix deps.update changed mix.lock: run dep-bump/publish."
+    value: ${{ steps.prepare.outputs.changed }}
+
+runs:
+  using: composite
+  steps:
+    - id: prepare
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: '"$GITHUB_ACTION_PATH/dep-bump.sh" prepare'
+
+    - if: steps.prepare.outputs.changed == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/dep-bump/
+        retention-days: 7
+        overwrite: true
+
+    - if: inputs.fail-on-finding == 'true' && steps.prepare.outputs.found == 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.prepare.outputs.packages }}
+      run: |
+        echo "::error title=Dependency advisory::${PACKAGES:-the audit} has a security advisory or is retired"
+        exit 1

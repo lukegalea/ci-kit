@@ -29,7 +29,7 @@ jobs:
       - id: dedupe
         uses: ./tree-dedupe
         with:
-          jobs-required: lint, unit, fixture
+          jobs-required: lint, unit, fixture, dep-audit
 
   lint:
     needs: route
@@ -44,7 +44,7 @@ jobs:
       - name: yamllint
         run: yamllint --strict .
       - name: shellcheck
-        run: shellcheck tree-dedupe/*.sh tree-dedupe/test/run.sh test/fixture/scripts/pre-ci
+        run: shellcheck tree-dedupe/*.sh tree-dedupe/test/run.sh dep-audit/*.sh dep-audit/test/run.sh dep-bump/*.sh test/fixture/scripts/pre-ci
 
   unit:
     needs: route
@@ -53,6 +53,48 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: tree-dedupe/test/run.sh
+      - run: dep-audit/test/run.sh
+
+  # dep-audit on a live audit: test/fixture-advisory locks decimal 3.2.0, which
+  # has a published advisory. Advisory mode must pass (and, on a pull request,
+  # comment); blocking mode must fail.
+  dep-audit:
+    name: dep-audit (live advisory)
+    needs: route
+    if: ${{ !cancelled() && needs.route.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        working-directory: test/fixture-advisory
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20.4"
+          otp-version: "27.3.4"
+      - run: mix deps.get
+      - id: advisory
+        uses: ./dep-audit
+        with:
+          mode: advisory
+          working-directory: test/fixture-advisory
+      - id: blocking
+        continue-on-error: true
+        uses: ./dep-audit
+        with:
+          mode: blocking
+          working-directory: test/fixture-advisory
+          comment: "false"
+      - env:
+          FOUND: ${{ steps.advisory.outputs.found }}
+          PACKAGES: ${{ steps.advisory.outputs.packages }}
+          BLOCKING: ${{ steps.blocking.outcome }}
+        run: |
+          echo "advisory: found=$FOUND packages=$PACKAGES; blocking: $BLOCKING"
+          [ "$FOUND" = true ] && [ "$PACKAGES" = decimal ] && [ "$BLOCKING" = failure ]
 
   fixture-default:
     name: fixture (default steps, postgres)
@@ -80,7 +122,7 @@ jobs:
   # fails it.
   gate:
     if: always()
-    needs: [route, lint, unit, fixture-default, fixture-pre-ci]
+    needs: [route, lint, unit, fixture-default, fixture-pre-ci, dep-audit]
     runs-on: ubuntu-latest
     steps:
       - env:

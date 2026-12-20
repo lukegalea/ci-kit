@@ -1,0 +1,9 @@
+Vulnerabilities found:
+
+Name: decimal
+Version: 3.2.0
+Lockfile: mix.lock
+CVE: CVE-2026-137152
+URL: https://osv.dev/vulnerability/EEF-CVE-2026-137152
+Title: SystemLimitError and CPU exhaustion in decimal Decimal.parse/1
+Patched versions: >= 3.2.1

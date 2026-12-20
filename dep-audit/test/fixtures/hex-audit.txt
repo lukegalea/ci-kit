@@ -1,0 +1,13 @@
+Retired:
+  postgrex 0.23.0 - (security) Security issue when using SCRAM authentication
+Advisories:
+  postgrex 0.23.0 - EEF-CVE-2026-151446 (HIGH)
+    aka: CVE-2026-151446
+    Postgrex accepts AuthenticationOk without the SCRAM server signature when channel binding is required
+    https://osv.dev/vulnerability/EEF-CVE-2026-151446
+  phoenix_live_view 1.2.16 - EEF-CVE-2026-147458 (MEDIUM)
+    aka: CVE-2026-147458, GHSA-2q9v-377w-w77r
+    Swapped session and static tokens skip `live_session` `on_mount` hooks in Phoenix.LiveView.Session
+    https://osv.dev/vulnerability/EEF-CVE-2026-147458
+Found retired packages
+Found packages with security advisories
