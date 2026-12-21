@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Keeps one open issue per workflow while it is red where nobody is watching a
 # pull request: a push to the default branch, a tag, a scheduled run, or a
-# dispatch on the default branch. A red run opens the issue (or comments on the
+# dispatch on the default branch, or a workflow_run run triggered by a run on
+# the default branch. A red run opens the issue (or comments on the
 # open one) with the run link and the jobs that failed; the next green run
 # comments and closes it. Every other event (pull requests, merge queues,
 # other branches) does nothing.
@@ -40,8 +41,20 @@ case "$failed" in
   *) warn "input failed must be 'true' or 'false', got '$failed'; no issue was touched." ;;
 esac
 
+# A workflow_run run (a deploy after CI, say) always has the default branch as
+# its ref; what it acts on is the run that triggered it, so that run's branch
+# and commit decide.
+ref="$GITHUB_REF"
+sha="${GITHUB_SHA:-}"
 case "$GITHUB_EVENT_NAME" in
   push | schedule | workflow_dispatch) ;;
+  workflow_run)
+    head_branch="$(jq -r '.workflow_run.head_branch // empty' "${GITHUB_EVENT_PATH:-/dev/null}" 2>/dev/null)" ||
+      head_branch=""
+    [ -n "$head_branch" ] || warn "could not read the triggering run's branch from the event; no issue was touched."
+    ref="refs/heads/$head_branch"
+    sha="$(jq -r '.workflow_run.head_sha // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+    ;;
   *)
     echo "main-red-issue: a $GITHUB_EVENT_NAME run is not watched; nothing to do."
     exit 0
@@ -52,8 +65,8 @@ if [ -z "$default_branch" ]; then
   default_branch="$(gh api "repos/$GH_REPO" --jq .default_branch)" && [ -n "$default_branch" ] ||
     warn "could not read the default branch of $GH_REPO; no issue was touched."
 fi
-if ! watched "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$default_branch"; then
-  echo "main-red-issue: a $GITHUB_EVENT_NAME run on $GITHUB_REF is not watched; nothing to do."
+if ! watched "$GITHUB_EVENT_NAME" "$ref" "$default_branch"; then
+  echo "main-red-issue: a $GITHUB_EVENT_NAME run on $ref is not watched; nothing to do."
   exit 0
 fi
 
@@ -61,7 +74,7 @@ workflow="$(workflow_path "$GITHUB_WORKFLOW_REF" "$GH_REPO")"
 marker="$(marker_for "$workflow")"
 name="${GITHUB_WORKFLOW:-$workflow}"
 run_url="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${GITHUB_RUN_ID:-0}"
-what="$(describe_run "$GITHUB_EVENT_NAME" "$GITHUB_REF" "${GITHUB_SHA:-}")"
+what="$(describe_run "$GITHUB_EVENT_NAME" "$ref" "$sha")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

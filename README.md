@@ -525,7 +525,12 @@ next green run comments and closes it.
 | event | what it does |
 |---|---|
 | `push` to the default branch, `push` of a tag, `schedule`, `workflow_dispatch` on the default branch | red: open the issue, or comment on it; green: close it |
+| `workflow_run` whose triggering run was on the default branch (a deploy after CI, say) | the same; the issue names the triggering run's commit |
 | anything else (`pull_request`, `merge_group`, other branches) | nothing, and no API call beyond reading the default branch |
+
+In a `workflow_run` workflow whose job skips when the triggering run failed (a deploy that only follows a green
+CI), report only when that job ran (`if: needs.deploy.result != 'skipped'`): otherwise the skipped run counts as
+green and closes the issue though nothing was deployed.
 
 There is one issue per repository and workflow file. It is found by a hidden marker in its body naming the file
 (`<!-- ci-kit/main-red-issue workflow=.github/workflows/ci.yml -->`), so renaming the issue or the workflow's

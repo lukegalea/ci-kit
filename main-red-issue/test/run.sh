@@ -34,6 +34,8 @@ expect "schedule" yes "$(w schedule refs/heads/main main)"
 expect "dispatch on the default branch" yes "$(w workflow_dispatch refs/heads/main main)"
 expect "dispatch on another branch" no "$(w workflow_dispatch refs/heads/x main)"
 expect "pull request" no "$(w pull_request refs/pull/3/merge main)"
+expect "workflow_run after a default-branch run" yes "$(w workflow_run refs/heads/main main)"
+expect "workflow_run after another branch's run" no "$(w workflow_run refs/heads/x main)"
 expect "merge queue" no "$(w merge_group refs/heads/gh-readonly-queue/main/pr-1 main)"
 expect "no default branch known" no "$(w push refs/heads/main "")"
 expect "workflow path" .github/workflows/ci.yml "$(workflow_path o/r/.github/workflows/ci.yml@refs/heads/main o/r)"
@@ -87,7 +89,7 @@ run() { # failed event ref
   PATH="$tmp/bin:$PATH" MRI_FAILED="$1" GITHUB_EVENT_NAME="$2" GITHUB_REF="$3" \
     GH_REPO=o/r GH_TOKEN=t GITHUB_WORKFLOW=CI GITHUB_WORKFLOW_REF="o/r/.github/workflows/ci.yml@$3" \
     GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1 GITHUB_SHA=0123456789abcdef GITHUB_SERVER_URL=https://github.com \
-    GITHUB_STEP_SUMMARY="$STUB/summary" "$script" >"$STUB/out" 2>&1
+    GITHUB_EVENT_PATH="${EVENT_PATH:-/dev/null}" GITHUB_STEP_SUMMARY="$STUB/summary" "$script" >"$STUB/out" 2>&1
   echo "$?"
 }
 marker='<!-- ci-kit/main-red-issue workflow=.github/workflows/ci.yml -->'
@@ -143,6 +145,23 @@ contains "green, one open: closes it" "issue close 12 --comment Green again: htt
 scenario green
 expect "green, none open: exit 0" 0 "$(run false workflow_dispatch refs/heads/main)"
 expect "green, none open: no write" 0 "$(grep -c -E 'issue (create|close|comment)' "$STUB/calls")"
+
+# workflow_run: GITHUB_REF is always the default branch; the triggering run's
+# branch and commit decide.
+scenario wfrun
+echo '{"workflow_run":{"head_branch":"main","head_sha":"fedcba9876543210"}}' >"$STUB/event.json"
+expect "workflow_run after main, red: exit 0" 0 "$(EVENT_PATH="$STUB/event.json" run true workflow_run refs/heads/main)"
+contains "workflow_run after main, red: opens, naming the commit" "failed on the run after a main run, fedcba987654" "$(cat "$STUB/calls")"
+
+scenario wfrun-branch
+echo '{"workflow_run":{"head_branch":"feature","head_sha":"fedcba9876543210"}}' >"$STUB/event.json"
+expect "workflow_run after a branch, red: exit 0" 0 "$(EVENT_PATH="$STUB/event.json" run true workflow_run refs/heads/main)"
+expect "workflow_run after a branch: no write" 0 "$(grep -c -E 'issue (create|close|comment)' "$STUB/calls")"
+
+scenario wfrun-noevent
+expect "workflow_run without an event: exit 0" 0 "$(run true workflow_run refs/heads/main)"
+contains "workflow_run without an event: a warning" "could not read the triggering run's branch" "$(cat "$STUB/out")"
+expect "workflow_run without an event: no gh call" "" "$(cat "$STUB/calls")"
 
 scenario listfails
 touch "$STUB/fail-list"

@@ -2,13 +2,14 @@
 # Pure functions of main-red-issue.sh, sourced by it and by test/run.sh.
 
 # watched EVENT REF DEFAULT_BRANCH: true for the runs nobody watches on a pull
-# request: a push to the default branch or of a tag, a scheduled run, and a
-# dispatch on the default branch.
+# request: a push to the default branch or of a tag, a scheduled run, a
+# dispatch on the default branch, and a workflow_run run whose triggering run
+# was on the default branch (REF is then that run's branch).
 watched() {
   case "$1/$2" in
     push/refs/tags/*) return 0 ;;
     schedule/*) return 0 ;;
-    push/refs/heads/* | workflow_dispatch/refs/heads/*) [ -n "$3" ] && [ "$2" = "refs/heads/$3" ] ;;
+    push/refs/heads/* | workflow_dispatch/refs/heads/* | workflow_run/refs/heads/*) [ -n "$3" ] && [ "$2" = "refs/heads/$3" ] ;;
     *) return 1 ;;
   esac
 }
@@ -31,6 +32,7 @@ describe_run() {
     push/refs/tags/*) printf 'tag %s\n' "${2#refs/tags/}" ;;
     schedule/*) printf 'the scheduled run on %s\n' "$sha" ;;
     workflow_dispatch/*) printf 'a manual run of %s on %s\n' "${2#refs/heads/}" "$sha" ;;
+    workflow_run/*) printf 'the run after a %s run, %s\n' "${2#refs/heads/}" "$sha" ;;
     *) printf 'push to %s, %s\n' "${2#refs/heads/}" "$sha" ;;
   esac
 }
