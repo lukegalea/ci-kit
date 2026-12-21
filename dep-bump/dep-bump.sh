@@ -9,9 +9,12 @@
 #   dep-bump.sh publish  in a job that runs no mix: put that mix.lock on one
 #                        branch, then open or update its pull request.
 #
-# prepare reads DB_WORKING_DIRECTORY. publish reads DB_BRANCH, DB_BASE,
-# DB_LOCK_PATH, DB_TITLE, DB_AUTO_MERGE, DB_LABELS, DB_GIT_NAME, DB_GIT_EMAIL,
-# DB_IN (the downloaded artifact) and GH_TOKEN.
+# prepare reads DB_LOCKFILES: other Mix projects' lockfiles (paths relative
+# to the project) that get the same `mix deps.update`, for the packages each
+# one locks. publish reads DB_BRANCH, DB_BASE, DB_LOCK_PATH, DB_TITLE,
+# DB_AUTO_MERGE, DB_LABELS, DB_GIT_NAME, DB_GIT_EMAIL, DB_IN (the downloaded
+# artifact), GH_TOKEN, DB_TOKEN_STATE (ok, empty or default) and
+# DB_TOKEN_SECRET (the secret's name, for the error).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +45,27 @@ prepare() {
     mix deps.update $packages
     git diff --quiet -- mix.lock || changed=true
   fi
+
+  # The other lockfiles the repository checks, each for the flagged packages
+  # it locks.
+  local lockfile dir in_lock p
+  for lockfile in ${DB_LOCKFILES:-}; do
+    [ -f "$lockfile" ] || {
+      echo "::error title=dep-bump::lockfiles names $lockfile, which does not exist"
+      return 1
+    }
+    in_lock=""
+    for p in $packages; do
+      grep -q "^  \"$p\": " "$lockfile" && in_lock="$in_lock $p"
+    done
+    [ -n "$in_lock" ] || continue
+    dir="$(dirname "$lockfile")"
+    # shellcheck disable=SC2086
+    (cd "$dir" && mix deps.update $in_lock)
+    git diff --quiet -- "$lockfile" || changed=true
+    mkdir -p "$out/locks/$dir"
+    cp "$lockfile" "$out/locks/$lockfile"
+  done
 
   cp mix.lock "$out/mix.lock"
   cp "$report" "$out/report.txt"
@@ -94,17 +118,36 @@ publish() {
     fi
   fi
 
+  case "${DB_TOKEN_STATE:-ok}" in
+    empty)
+      echo "::error title=dep-bump::token is empty: ${DB_TOKEN_SECRET:-the secret passed as token} is missing or not readable by this run"
+      return 1
+      ;;
+  esac
+
   git checkout -B "$branch" "origin/$base"
   cp "$DB_IN/mix.lock" "$lock"
-  if git diff --quiet -- "$lock"; then
+  # The other lockfiles prepare bumped, at the same paths under the project.
+  local locks=("$lock") extra rel
+  if [ -d "$DB_IN/locks" ]; then
+    while IFS= read -r extra; do
+      rel="${extra#"$DB_IN/locks/"}"
+      rel="$(dirname "$lock")/$rel"
+      rel="${rel#./}"
+      cp "$extra" "$rel"
+      locks+=("$rel")
+    done < <(find "$DB_IN/locks" -type f -name mix.lock | sort)
+  fi
+  lock="${locks[*]}"
+  if git diff --quiet -- "${locks[@]}"; then
     echo "$base already locks these versions: nothing to publish."
     return 0
   fi
-  if git rev-parse -q --verify "origin/$branch" >/dev/null && git diff --quiet "origin/$branch" -- "$lock"; then
-    echo "The branch already holds this mix.lock: nothing to push."
+  if git rev-parse -q --verify "origin/$branch" >/dev/null && git diff --quiet "origin/$branch" -- "${locks[@]}"; then
+    echo "The branch already holds these lockfiles ($lock): nothing to push."
   else
     git -c user.name="$DB_GIT_NAME" -c user.email="$DB_GIT_EMAIL" commit -q -m "$DB_TITLE" \
-      -m "mix deps.update $packages, for the advisories the scheduled dependency audit found." -- "$lock"
+      -m "mix deps.update $packages, for the advisories the scheduled dependency audit found." -- "${locks[@]}"
     git -c core.hooksPath=/dev/null push --force origin "$branch"
   fi
 
@@ -143,6 +186,10 @@ publish() {
       echo "::warning title=dep-bump::could not arm auto-merge on #$number"
   fi
   echo "Pull request: #$number" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  if [ "${DB_TOKEN_STATE:-ok}" = default ]; then
+    echo "::error title=dep-bump::#$number was opened or pushed with the workflow's own GITHUB_TOKEN, so no workflow starts on it and its checks never report. Pass ${DB_TOKEN_SECRET:-a bot token} as token. Until then, close and reopen #$number to run its checks."
+    return 1
+  fi
 }
 
 case "${1:-}" in

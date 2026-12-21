@@ -13,6 +13,13 @@ inputs:
   artifact-name:
     description: Name of the artifact dep-bump/publish downloads.
     default: dep-bump
+  lockfiles:
+    description: >-
+      Other Mix projects' lockfiles the repository checks (paths relative to
+      working-directory, space-separated, for example battery/mix.lock). Each
+      gets the same mix deps.update, for the flagged packages it locks, and
+      lands in the same pull request.
+    default: ""
   fail-on-finding:
     description: Fail the job when the audit flags anything (after the upload).
     default: "true"
@@ -34,6 +41,8 @@ runs:
     - id: prepare
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        DB_LOCKFILES: ${{ inputs.lockfiles }}
       run: '"$GITHUB_ACTION_PATH/dep-bump.sh" prepare'
 
     - if: steps.prepare.outputs.changed == 'true'
