@@ -1,9 +1,10 @@
 name: main-red-issue
 description: >-
   One open issue per workflow while it is red where no pull request shows it: a
-  push to the default branch, a tag, a schedule or a dispatch on the default
-  branch. A red run opens it (or comments) with the run link and the failed
-  jobs; the next green run closes it. Other events do nothing.
+  push to the default branch, a tag, a schedule, a dispatch on the default
+  branch, or a workflow_run run after a run on the default branch. A red run
+  opens it (or comments) with the run link and the failed jobs; the next green
+  run closes it. Other events do nothing.
 author: Luke Galea
 
 inputs:
