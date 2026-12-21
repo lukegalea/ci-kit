@@ -472,6 +472,15 @@ jobs:
 | `pr-title` | `test: quarantine flaky tests` | |
 | `pr-token-secret` | empty | the secret's name, for the error when it is missing or refused |
 | `dispatch-workflow` | empty | a workflow to dispatch on the branch after each update |
+| `artifacts` | `flaky-tests-*` | which legs' artifacts to read (`flaky-tests-<job id>-*`), to report one tier apart |
+| `quarantine` | `true` | `false`: issues only, no list and no pull request (below) |
+
+**A tier that cannot be quarantined.** ExUnit's include wins over its exclude, so a tier whose test helper
+selects its tests with `include:` (or that runs with `--only`) cannot exclude a quarantined test by name, and the
+nightly, which runs the list with the default helper, would run such a test outside its tier. Give that tier's
+legs `flaky-rerun` as usual, and report them in a job of their own with `quarantine: "false"` and `artifacts`
+naming their jobs: their flakes get issues, and comments when they flake again, but no quarantine entry. Point the
+other report at its own legs' artifacts so it does not quarantine them.
 
 **Tokens.** A pull request opened or pushed with the workflow's own `GITHUB_TOKEN` starts no workflows, so its
 required checks never report. Pass a bot's token as `pr-token`, or, if your CI workflow has a `workflow_dispatch`

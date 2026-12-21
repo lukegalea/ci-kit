@@ -31,6 +31,8 @@
 #   FLAKY_PR_TITLE     title of the pull request (default "test: quarantine flaky tests")
 #   FLAKY_DISPATCH     a workflow file to dispatch on the branch after each update, so the
 #                      pull request gets its checks when its token cannot trigger them
+#   FLAKY_QUARANTINE   'false' to file the issues only, with no list and no pull request: for
+#                      a tier whose test helper cannot exclude a test by name (default true)
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_EVENT_PATH  which run this is (set by Actions)
 set -euo pipefail
 
@@ -44,6 +46,7 @@ label="${FLAKY_LABEL_NAME:-flaky-test}"
 branch="${FLAKY_BRANCH:-flaky-quarantine}"
 pr_token="${FLAKY_PR_TOKEN:-$GH_TOKEN}"
 pr_title="${FLAKY_PR_TITLE:-test: quarantine flaky tests}"
+quarantine="${FLAKY_QUARANTINE:-true}"
 today="$(date -u +%Y-%m-%d)"
 failed=false
 work="$(mktemp -d)"
@@ -131,6 +134,8 @@ gh issue list --state open --label "$label" --limit 1000 --json number,title,url
 : >"$work/filed.tsv"
 : >"$work/collided.tsv"
 while IFS=$'\t' read -r file module name leg run_url others; do
+  # Nothing is quarantined, so a name shared with another file excludes nothing.
+  [ "$quarantine" = true ] || others=""
   title="$(issue_title "$file" "$name")"
   url="$(TITLE="$title" jq -r '.[] | select(.title == env.TITLE) | .url' "$work/issues.json" | head -n 1)"
   note=""
@@ -145,6 +150,16 @@ while IFS=$'\t' read -r file module name leg run_url others; do
   if [ -n "$url" ]; then
     gh issue comment "$url" --body "Flaked again in $run_url ($leg): failed, then passed when the whole leg was rerun with the same seed.$note" >/dev/null
     echo "commented on $url"
+  elif [ "$quarantine" != true ]; then
+    body="$(
+      cat <<EOF
+\`$name\` (\`$module\`, in \`$file\`) failed and then passed when its whole leg was rerun with the same seed, in $run_url ($leg). It is flaky.
+
+This tier is not quarantined: its rerun keeps absorbing the flake, and each time it flakes on \`$base\` this issue gets a comment. Fix the test, then close this issue.$note
+EOF
+    )"
+    url="$(gh issue create --title "$title" --label "$label" --body "$body")"
+    echo "opened $url"
   else
     body="$(
       cat <<EOF
@@ -168,6 +183,15 @@ EOF
     printf '%s\t%s\t%s\n' "$file" "$name" "$url" >>"$work/filed.tsv"
   fi
 done <"$work/tests.tsv"
+
+if [ "$quarantine" != true ]; then
+  {
+    echo "### Flaky tests filed (issues only; this tier is not quarantined)"
+    echo
+    while IFS=$'\t' read -r file name url; do echo "- \`$file\`: $(md_cell "$name"): $url"; done <"$work/filed.tsv"
+  } | summary
+  exit 0
+fi
 
 # --- the quarantine pull request ---------------------------------------------
 export GH_TOKEN="$pr_token"

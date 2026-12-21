@@ -298,6 +298,16 @@ expect "the issue names the other file" 1 "$(grep -c 'also in .e_test.exs.' "$tm
 expect "neither is written to the list" 0 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
 expect "no pull request" 0 "$(grep -c '^api repos/o/r/pulls' "$tmp/gh.log")"
 expect "both are annotated" 2 "$(grep -c '^::error file=[df]_test.exs,title=Flaky test not quarantined::' "$tmp/report.log")"
+
+# Issues only (quarantine false): no list, no pull request, and a shared name
+# does not matter.
+: >"$tmp/gh.log"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=p \
+  FLAKY_QUARANTINE=false "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "issues only: report exits 0" 0 "$?"
+expect "issues only: it opens the issues" 2 "$(grep -c '^issue create --title Flaky test: [df]_test.exs' "$tmp/gh.log")"
+expect "issues only: they say the tier is not quarantined" 2 "$(grep -c 'This tier is not quarantined' "$tmp/gh.log")"
+expect "issues only: no list, branch or pull request" 0 "$(grep -c -E -- '-X PUT|git/refs|^api repos/o/r/pulls|^pr ' "$tmp/gh.log")"
 rm -rf "$tmp/report/leg-3"
 mv "$tmp/leg-2" "$tmp/report/leg-2"
 
