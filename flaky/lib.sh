@@ -8,6 +8,17 @@ find_manifests() {
   find "$1" -type f -name .mix_test_failures -path '*/.mix/*' 2>/dev/null
 }
 
+# test_files: the ExUnit test files under the current directory, one per
+# line, relative to it (the form failures.exs prints): git's tracked files, or
+# every *_test.exs outside deps and _build when this is not a git checkout.
+test_files() {
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git ls-files -- '*_test.exs'
+  else
+    find . -name '*_test.exs' -not -path './deps/*' -not -path './_build/*' | sed 's|^\./||'
+  fi
+}
+
 # rerun_ran_clean <log> <n>: true when the log's last ExUnit summary line
 # reports no failures and at least <n> tests run (not excluded or skipped).
 # Guards against a rerun that exits 0 having run nothing. Reads both summary

@@ -67,6 +67,43 @@ expect "list has an entry" yes "$(list_has "$tmp/list" a.exs "test one" && echo 
 expect "list lacks another file" no "$(list_has "$tmp/list" b.exs "test one" && echo yes || echo no)"
 expect "comments are not entries" 1 "$(list_entries "$tmp/list" | grep -c .)"
 
+# --- collisions.exs -----------------------------------------------------------
+if command -v elixir >/dev/null; then
+  mkdir -p "$tmp/names/test"
+  cat >"$tmp/names/test/a_test.exs" <<'EXS'
+defmodule ATest do
+  use ExUnit.Case
+  describe "group" do
+    test "shared", %{} do
+    end
+  end
+  test "alone" do
+  end
+end
+EXS
+  cat >"$tmp/names/test/b_test.exs" <<'EXS'
+defmodule BTest do
+  use ExUnit.Case
+  describe "group" do
+    test "shared" do
+    end
+  end
+  test "#{1} interpolated" do
+  end
+  property "alone" do
+  end
+end
+EXS
+  printf 'not elixir (\n' >"$tmp/names/test/broken_test.exs"
+  printf 'test/a_test.exs\ntest/b_test.exs\ntest/broken_test.exs\n' >"$tmp/names/files"
+  printf 'test/a_test.exs\tATest\ttest group shared\ntest/a_test.exs\tATest\ttest alone\n' >"$tmp/names/flakes"
+  expect "collisions: a name in a describe of another file; none for a name only here" \
+    "$(printf 'test/a_test.exs\tATest\ttest group shared\ttest/b_test.exs\ntest/a_test.exs\tATest\ttest alone\t')" \
+    "$(cd "$tmp/names" && elixir "$root/flaky/collisions.exs" flakes files)"
+else
+  fail "collisions.exs needs elixir"
+fi
+
 # --- rerun.sh and nightly.sh on the fixture -------------------------------------
 if command -v mix >/dev/null && [ -d "$fixture/deps" ]; then
   export MIX_ENV=test
@@ -93,6 +130,26 @@ if command -v mix >/dev/null && [ -d "$fixture/deps" ]; then
   expect "the whole leg was rerun with the first run's seed" yes "$(grep -q 'rerunning the whole leg once, same seed' "$d/log" && echo yes || echo no)"
   expect "it is annotated" yes "$(grep -q '^::warning file=test/flaky_demo_test.exs,title=Flaky test::' "$d/log" && echo yes || echo no)"
   expect "it is in the summary" yes "$(grep -q 'fails on its first run' "$d/summary" && echo yes || echo no)"
+
+  expect "no other file holds its name" "" "$(cut -f6 "$d/flakes.tsv")"
+
+  # Without a reset the rerun sees the marker the first run wrote; resetting
+  # it puts back the first run's state, so the test fails again: red.
+  d="$tmp/reset" && mkdir -p "$d"
+  export FLAKY_DEMO_DIR="$d"
+  expect "a rerun from the first run's state fails again" 2 "$(FLAKY_RESET="rm -f '$d/ran'" rerun "$d" "mix test --only flaky_demo_flaky")"
+  expect "the reset ran before the rerun" yes "$(grep -q 'Resetting before the rerun' "$d/log" && echo yes || echo no)"
+  expect "and it is no flake" 0 "$(grep -c . "$d/flakes.tsv")"
+
+  d="$tmp/reset-fails" && mkdir -p "$d"
+  export FLAKY_DEMO_DIR="$d"
+  expect "a failed reset keeps the leg red" 2 "$(FLAKY_RESET="exit 7" rerun "$d" "mix test --only flaky_demo_flaky")"
+  expect "and nothing is rerun" 1 "$(grep -c 'with seed' "$d/log")"
+  expect "it says why" yes "$(grep -q '^::error::The reset before the rerun (exit 7) exited 7' "$d/log" && echo yes || echo no)"
+
+  d="$tmp/reset-ok" && mkdir -p "$d"
+  export FLAKY_DEMO_DIR="$d"
+  expect "a reset that keeps the state still finds the flake" 0 "$(FLAKY_RESET="true" rerun "$d" "mix test --only flaky_demo_flaky")"
 
   d="$tmp/failing" && mkdir -p "$d"
   expect "a failing test stays red" 2 "$(rerun "$d" "mix test --only flaky_demo_failing")"
@@ -226,6 +283,33 @@ GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=
   FLAKY_DISPATCH=ci.yml "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
 expect "own token plus dispatch: report exits 0" 0 "$?"
 expect "it dispatches the workflow on the branch" 1 "$(grep -c '^workflow run ci.yml --ref flaky-quarantine' "$tmp/gh.log")"
+
+# A flake whose name another file also uses, and one whose leg could not
+# check: their issues, but no quarantine.
+: >"$tmp/gh.log"
+mv "$tmp/report/leg-2" "$tmp/leg-2"
+mkdir -p "$tmp/report/leg-3"
+printf 'd_test.exs\tD\ttest twin\tleg 3\thttps://x/runs/3\te_test.exs\nf_test.exs\tF\ttest unchecked\tleg 3\thttps://x/runs/3\t?\n' >"$tmp/report/leg-3/flakes.tsv"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=p \
+  "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "a name used twice: report fails" 1 "$?"
+expect "it still opens both issues" 2 "$(grep -c '^issue create --title Flaky test: [df]_test.exs' "$tmp/gh.log")"
+expect "the issue names the other file" 1 "$(grep -c 'also in .e_test.exs.' "$tmp/gh.log")"
+expect "neither is written to the list" 0 "$(grep -c -- '-X PUT repos/o/r/contents/test/flaky_tests.tsv' "$tmp/gh.log")"
+expect "no pull request" 0 "$(grep -c '^api repos/o/r/pulls' "$tmp/gh.log")"
+expect "both are annotated" 2 "$(grep -c '^::error file=[df]_test.exs,title=Flaky test not quarantined::' "$tmp/report.log")"
+
+# Issues only (quarantine false): no list, no pull request, and a shared name
+# does not matter.
+: >"$tmp/gh.log"
+GH_STUB_LOG="$tmp/gh.log" PATH="$tmp/bin:$PATH" FLAKY_DIR="$tmp/report" GH_REPO=o/r GH_TOKEN=t FLAKY_PR_TOKEN=p \
+  FLAKY_QUARANTINE=false "$root/flaky/report.sh" >"$tmp/report.log" 2>&1
+expect "issues only: report exits 0" 0 "$?"
+expect "issues only: it opens the issues" 2 "$(grep -c '^issue create --title Flaky test: [df]_test.exs' "$tmp/gh.log")"
+expect "issues only: they say the tier is not quarantined" 2 "$(grep -c 'This tier is not quarantined' "$tmp/gh.log")"
+expect "issues only: no list, branch or pull request" 0 "$(grep -c -E -- '-X PUT|git/refs|^api repos/o/r/pulls|^pr ' "$tmp/gh.log")"
+rm -rf "$tmp/report/leg-3"
+mv "$tmp/leg-2" "$tmp/report/leg-2"
 
 # Not a filing run: a push to another branch files nothing.
 : >"$tmp/gh.log"

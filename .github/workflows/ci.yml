@@ -164,6 +164,25 @@ jobs:
           FLAKES: ${{ steps.leak.outputs.flakes }}
         run: test "$OUTCOME/$RERAN/$FLAKES" = failure/true/0
 
+      # The flaky test again, but reset-command removes the marker its first
+      # run wrote: the rerun starts from the first run's state and fails too.
+      - id: reset
+        uses: ./flaky-rerun
+        continue-on-error: true
+        env:
+          FLAKY_DEMO_DIR: ${{ runner.temp }}/reset
+        with:
+          command: mkdir -p "$FLAKY_DEMO_DIR" && mix test --only flaky_demo_flaky
+          reset-command: rm -f "$FLAKY_DEMO_DIR/ran"
+          working-directory: test/fixture
+          upload: "false"
+      - name: With the state reset, the flaky test kept the step red
+        env:
+          OUTCOME: ${{ steps.reset.outcome }}
+          RERAN: ${{ steps.reset.outputs.reran }}
+          FLAKES: ${{ steps.reset.outputs.flakes }}
+        run: test "$OUTCOME/$RERAN/$FLAKES" = failure/true/0
+
   fixture-default:
     name: fixture (default steps, postgres)
     needs: route

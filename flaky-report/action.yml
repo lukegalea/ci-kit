@@ -46,13 +46,25 @@ inputs:
       after each update, so the pull request's commit gets checks when
       pr-token cannot trigger workflows.
     default: ""
+  artifacts:
+    description: >-
+      Which flaky-rerun artifacts to read (a download-artifact pattern). Name
+      a subset to report one tier apart from another.
+    default: flaky-tests-*
+  quarantine:
+    description: >-
+      'false' to open and comment on the issues only, with no quarantine list
+      and no pull request: for a tier whose test helper cannot exclude a test
+      by name (one that selects its tests with --include or --only, which win
+      over the quarantine's exclusion).
+    default: "true"
 
 runs:
   using: composite
   steps:
     - uses: actions/download-artifact@v8
       with:
-        pattern: flaky-tests-*
+        pattern: ${{ inputs.artifacts }}
         path: ${{ runner.temp }}/flaky-report
 
     - shell: bash
@@ -68,4 +80,5 @@ runs:
         FLAKY_PR_TITLE: ${{ inputs.pr-title }}
         FLAKY_PR_TOKEN_SECRET: ${{ inputs.pr-token-secret }}
         FLAKY_DISPATCH: ${{ inputs.dispatch-workflow }}
+        FLAKY_QUARANTINE: ${{ inputs.quarantine }}
       run: '"$GITHUB_ACTION_PATH/../flaky/report.sh"'

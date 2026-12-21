@@ -370,11 +370,23 @@ repeat, and propose a quarantine with an issue, so the test stops failing runs a
    is never taken for a flake. It does not rerun at all, and stays red, when the failure is not a list of failed
    tests (the suite did not load, the command crashed), when the output has no seed, or when more than `max-reruns`
    tests failed (default 10: that is not flakiness). The rerun costs one more leg run, on red legs only.
+
+   **Same seed is not same state** unless you say how to reset it. The rerun starts from whatever the first run
+   left behind: rows a test committed outside the SQL sandbox, files, a migrated database. Pass `reset-command`
+   (for example `mix ecto.drop --quiet`, when your test alias creates and migrates the database) and it runs
+   before the rerun; when it fails, nothing is rerun and the step stays red. Without it, a test that passes only
+   because the first run left data behind can be taken for a flake.
+
+   It also records, for each flake, the other test files that hold a test of the same name (read from their code,
+   so a name built by a macro or interpolation is not seen; the nightly's presence check catches those).
 2. **`flaky-report`** (one job after the legs, `if: always()`) files only from a **merge-queue run or a push to the
    default branch**. It opens one issue per flaky test, labelled `flaky-test` and titled
    `Flaky test: <file>: <test name>`, or comments on the open one with the run's link. Then it opens one pull request
    (branch `flaky-quarantine`) that adds the tests to the quarantine list, or adds to that pull request while it is
-   open. **A person reviews and merges that pull request; it is never merged automatically.** On any other run (a
+   open. **A person reviews and merges that pull request; it is never merged automatically.** A flake whose name
+   another test file also uses is left out of that pull request, because the quarantine excludes by name and would
+   exclude the other test too: its issue says so, and the step fails until one of the two is renamed (it also
+   fails, and quarantines nothing, for a flake whose leg could not check). On any other run (a
    pull request, a push to another branch) it files nothing: on a pull request it keeps one comment listing the
    flakes, because a flake there may be a race that pull request adds, and must not quarantine a test on the default
    branch before, or without, it merging.
@@ -408,8 +420,9 @@ Two limits of ExUnit's filters to know:
   test that carries that tag. Select such tests some other way in the legs that should honour the quarantine (for
   example an environment variable the test helper reads to decide whether to exclude the tag).
 - **The filter matches the test's name**, not its module: another module's test with exactly the same name
-  (`describe` included) is excluded too. ExUnit's filters cannot match a name and a file together; the nightly's
-  presence check finds such a collision and fails, so rename one of the two tests.
+  (`describe` included) is excluded too. ExUnit's filters cannot match a name and a file together. `flaky-report`
+  will not quarantine a test whose name it sees in another file, and the nightly's presence check finds any
+  collision it missed and fails, so rename one of the two tests.
 
 ### The workflow
 
@@ -424,6 +437,8 @@ jobs:
       - uses: lukegalea/ci-kit/flaky-rerun@v1
         with:
           command: mix test --partitions 3
+          # The test alias creates and migrates it again before the rerun.
+          reset-command: mix ecto.drop --quiet
         env:
           MIX_TEST_PARTITION: ${{ matrix.part }}
 
@@ -457,6 +472,15 @@ jobs:
 | `pr-title` | `test: quarantine flaky tests` | |
 | `pr-token-secret` | empty | the secret's name, for the error when it is missing or refused |
 | `dispatch-workflow` | empty | a workflow to dispatch on the branch after each update |
+| `artifacts` | `flaky-tests-*` | which legs' artifacts to read (`flaky-tests-<job id>-*`), to report one tier apart |
+| `quarantine` | `true` | `false`: issues only, no list and no pull request (below) |
+
+**A tier that cannot be quarantined.** ExUnit's include wins over its exclude, so a tier whose test helper
+selects its tests with `include:` (or that runs with `--only`) cannot exclude a quarantined test by name, and the
+nightly, which runs the list with the default helper, would run such a test outside its tier. Give that tier's
+legs `flaky-rerun` as usual, and report them in a job of their own with `quarantine: "false"` and `artifacts`
+naming their jobs: their flakes get issues, and comments when they flake again, but no quarantine entry. Point the
+other report at its own legs' artifacts so it does not quarantine them.
 
 **Tokens.** A pull request opened or pushed with the workflow's own `GITHUB_TOKEN` starts no workflows, so its
 required checks never report. Pass a bot's token as `pr-token`, or, if your CI workflow has a `workflow_dispatch`
