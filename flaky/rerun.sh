@@ -8,8 +8,19 @@
 # failure that is not a list of failed tests (the suite did not load, the
 # command crashed), too many failed tests, or a rerun that ran fewer tests.
 #
+# The rerun starts from what the first run left behind (rows a test committed
+# outside the sandbox, files, caches) unless FLAKY_RESET puts it back first, for
+# example by dropping the test database so the test command recreates it. When
+# the reset fails, nothing is rerun and the step stays red.
+#
+# Each flake also records the other test files that hold a test of the same
+# name (collisions.exs): the quarantine excludes by name, so flaky-report
+# leaves such a test out of the quarantine pull request.
+#
 # Environment:
 #   FLAKY_COMMAND    the test command, evaluated by bash; `--seed <n>` is appended for the rerun
+#   FLAKY_RESET      optional command, evaluated by bash, run before the rerun to restore the
+#                    state the first run started from
 #   FLAKY_LOG        optional file that receives both runs' output (appended)
 #   FLAKY_MAX        rerun only when at most this many tests failed (default 10)
 #   FLAKY_OUT        directory for flakes.tsv (default a new directory under $RUNNER_TEMP)
@@ -94,6 +105,16 @@ cat "$work/first.tsv"
 echo "::endgroup::"
 reran=true
 started=$SECONDS
+if [ -n "${FLAKY_RESET:-}" ]; then
+  echo "::group::Resetting before the rerun: $FLAKY_RESET"
+  (eval "$FLAKY_RESET") 2>&1 | tee -a "${FLAKY_LOG:-/dev/null}"
+  reset_status="${PIPESTATUS[0]}"
+  echo "::endgroup::"
+  if [ "$reset_status" -ne 0 ]; then
+    echo "::error::The reset before the rerun ($FLAKY_RESET) exited $reset_status, so the rerun would not start from the first run's state. Nothing is rerun and this leg stays red."
+    exit "$status"
+  fi
+fi
 run "$work/rerun.log" --seed "$seed"
 rerun_status=$?
 rerun_secs=$((SECONDS - started))
@@ -104,10 +125,19 @@ if [ "$rerun_status" -ne 0 ] || ! rerun_ran_clean "$work/rerun.log" "$first_ran"
   exit "$rerun_status"
 fi
 
-while IFS=$'\t' read -r file module name; do
-  printf '%s\t%s\t%s\t%s\t%s\n' "$file" "$module" "$name" "$label" "$run_url" >>"$flakes"
+# The other test files holding the same name. `?` when they could not be read:
+# flaky-report then quarantines nothing it cannot check.
+test_files >"$work/test-files.txt"
+if ! elixir "$here/collisions.exs" "$work/first.tsv" "$work/test-files.txt" >"$work/checked.tsv" 2>"$work/collisions.err" ||
+  [ "$(grep -c . "$work/checked.tsv")" -ne "$n" ]; then
+  echo "::warning::Could not look for other tests of the same name: $(head -c 500 "$work/collisions.err")"
+  awk -F '\t' -v OFS='\t' '{print $1, $2, $3, "?"}' "$work/first.tsv" >"$work/checked.tsv"
+fi
+
+while IFS=$'\t' read -r file module name others; do
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$file" "$module" "$name" "$label" "$run_url" "$others" >>"$flakes"
   annotate warning "$file" "Flaky test" "$name failed, then passed when the whole leg was rerun with the same seed ($seed). See the step summary."
-done <"$work/first.tsv"
+done <"$work/checked.tsv"
 n_flakes="$n"
 
 {

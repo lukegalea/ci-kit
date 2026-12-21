@@ -15,6 +15,15 @@ inputs:
       `mix test $(cat shard.txt)`. `--seed <n>` is appended for the rerun, so
       end it with mix test's own arguments, not a pipe.
     required: true
+  reset-command:
+    description: >-
+      A command, evaluated by bash, run before the rerun to put back the state
+      the first run started from, for example `mix ecto.drop --quiet` when the
+      test command creates and migrates the database. Without it the rerun
+      starts from whatever the first run left behind (rows committed outside
+      the sandbox, files), so it has the same seed, files and order but not the
+      same state. When the reset fails, nothing is rerun and the step stays red.
+    default: ""
   log-file:
     description: A file that receives the output of both runs (appended), for steps that parse it.
     default: ""
@@ -41,7 +50,10 @@ outputs:
     description: How many tests failed and then passed.
     value: ${{ steps.run.outputs.flakes }}
   flakes-file:
-    description: "The flakes, one per line: file, module, test name, label, run URL (tab-separated)."
+    description: >-
+      The flakes, one per line: file, module, test name, label, run URL, and
+      the other test files that hold a test of the same name (comma-separated;
+      empty when none, `?` when they could not be read), tab-separated.
     value: ${{ steps.run.outputs.flakes-file }}
 
 runs:
@@ -52,6 +64,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         FLAKY_COMMAND: ${{ inputs.command }}
+        FLAKY_RESET: ${{ inputs.reset-command }}
         FLAKY_LOG: ${{ inputs.log-file }}
         FLAKY_MAX: ${{ inputs.max-reruns }}
         FLAKY_LABEL: ${{ inputs.label }}

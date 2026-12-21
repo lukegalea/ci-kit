@@ -5,6 +5,11 @@
 # the quarantine list. A person reviews and merges that pull request; it is
 # never merged automatically.
 #
+# A test whose name another test file also uses (flaky-rerun records them) is
+# not added to that pull request: the quarantine excludes by name, so it would
+# exclude the other test too. Its issue says so, and the step fails until one
+# of the two is renamed.
+#
 # Any other run (a pull request, a push to another branch) files nothing: on a
 # pull request it keeps one comment listing the flakes, since a flake there may
 # be a race that pull request brings in, and must not quarantine a test on the
@@ -62,7 +67,7 @@ case "$event" in
 esac
 if [ "$files" != true ]; then
   run_link="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${GITHUB_RUN_ID:-}"
-  rows="$(while IFS=$'\t' read -r file _module name leg _url; do echo "- \`$file\`: $(md_cell "$name") ($leg, $run_link)"; done <"$work/tests.tsv")"
+  rows="$(while IFS=$'\t' read -r file _module name leg _url _others; do echo "- \`$file\`: $(md_cell "$name") ($leg, $run_link)"; done <"$work/tests.tsv")"
   {
     echo "### Flaky tests (not filed)"
     echo
@@ -124,13 +129,19 @@ gh label create "$label" --color FBCA04 \
 gh issue list --state open --label "$label" --limit 1000 --json number,title,url >"$work/issues.json"
 
 : >"$work/filed.tsv"
-while IFS=$'\t' read -r file module name leg run_url; do
+: >"$work/collided.tsv"
+while IFS=$'\t' read -r file module name leg run_url others; do
   title="$(issue_title "$file" "$name")"
   url="$(TITLE="$title" jq -r '.[] | select(.title == env.TITLE) | .url' "$work/issues.json" | head -n 1)"
   note=""
   if list_has "$work/base-list" "$file" "$name"; then
     note=$'\n\n'"It is already in \`$list\` on \`$base\`, yet it ran: check that the test helper excludes the list's tests."
   fi
+  case "$others" in
+    "") ;;
+    "?") note="$note"$'\n\n'"It is **not** quarantined: the leg could not check whether another test file has a test of the same name, which the quarantine would exclude too. Check by hand, then add its line to \`$list\` yourself." ;;
+    *) note="$note"$'\n\n'"It is **not** quarantined: a test of the same name is also in \`${others//,/\`, \`}\`, and the quarantine excludes by name, so it would exclude that test too. Rename one of them; the next time it flakes it is quarantined." ;;
+  esac
   if [ -n "$url" ]; then
     gh issue comment "$url" --body "Flaked again in $run_url ($leg): failed, then passed when the whole leg was rerun with the same seed.$note" >/dev/null
     echo "commented on $url"
@@ -149,7 +160,13 @@ EOF
     url="$(gh issue create --title "$title" --label "$label" --body "$body")"
     echo "opened $url"
   fi
-  printf '%s\t%s\t%s\n' "$file" "$name" "$url" >>"$work/filed.tsv"
+  if [ -n "$others" ]; then
+    printf '%s\t%s\t%s\t%s\n' "$file" "$name" "$url" "$others" >>"$work/collided.tsv"
+    annotate error "$file" "Flaky test not quarantined" "$name: another test file may hold a test of the same name (${others}), which the quarantine would exclude too. See $url."
+    failed=true
+  else
+    printf '%s\t%s\t%s\n' "$file" "$name" "$url" >>"$work/filed.tsv"
+  fi
 done <"$work/tests.tsv"
 
 # --- the quarantine pull request ---------------------------------------------
@@ -233,5 +250,10 @@ fi
   while IFS=$'\t' read -r file name url; do echo "- \`$file\`: $(md_cell "$name"): $url"; done <"$work/filed.tsv"
   echo
   if [ "$added" -gt 0 ]; then echo "Quarantine pull request: $pr"; else echo "Already in the quarantine pull request or list: ${pr:-none open}"; fi
+  if [ -s "$work/collided.tsv" ]; then
+    echo
+    echo "Not quarantined, because the name may select another test too (rename one of them):"
+    while IFS=$'\t' read -r file name url others; do echo "- \`$file\`: $(md_cell "$name"): $url (also: $others)"; done <"$work/collided.tsv"
+  fi
 } | summary
 [ "$failed" != true ] || exit 1
