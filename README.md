@@ -322,6 +322,11 @@ jobs:
 run stays red until the fix lands. When `mix deps.update` cannot clear it within the requirements in `mix.exs`, it
 says so and opens nothing.
 
+A repository that checks more than one `mix.lock` (a test battery, a sub-project) lists the others in `lockfiles`
+(paths relative to `working-directory`, space-separated). Each gets the same `mix deps.update`, for the flagged
+packages it locks, and lands in the same pull request, so the bump does not leave one lock behind for its own
+check to fail on.
+
 `dep-bump/publish`:
 
 - uses one branch (`dep-bump/advisories`), so there is never more than one bump pull request;
@@ -332,13 +337,16 @@ says so and opens nothing.
   it only where your repository already merges dependency pull requests on green.
 
 **Token.** A pull request opened with the default `GITHUB_TOKEN` starts no workflows, so its required checks never
-report. Pass a personal access token or a GitHub App token with contents and pull-requests write. Without one, the
-pull request opens but CI does not run until someone pushes to it (or closes and reopens it), and opening it at
-all needs the repository setting that lets Actions create pull requests.
+report. Pass a personal access token or a GitHub App token with contents and pull-requests write, and its secret's
+name as `token-secret`. With the workflow's own token, the pull request opens and the step then **fails**, saying
+no CI will run on it until someone pushes to it (or closes and reopens it); opening it at all needs the repository
+setting that lets Actions create pull requests. With an empty token (a missing secret), the step fails before
+anything, naming the secret.
 
 | input | default |
 |---|---|
 | `token` | `github.token` |
+| `token-secret` | empty (the secret's name, for the errors) |
 | `branch` | `dep-bump/advisories` |
 | `base` | the default branch |
 | `working-directory` | `.` |

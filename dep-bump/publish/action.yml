@@ -11,8 +11,13 @@ inputs:
       Token that pushes the branch and opens the pull request (contents and
       pull-requests write). A pull request opened with the default
       GITHUB_TOKEN starts no workflows, so required checks never report on
-      it: pass a personal access token or a GitHub App token.
+      it: pass a personal access token or a GitHub App token. The step fails
+      (after opening or updating the pull request) when it is the workflow's
+      own token, and before anything when it is empty.
     default: ${{ github.token }}
+  token-secret:
+    description: The name of the secret passed as token, for those errors.
+    default: ""
   branch:
     description: The one branch (and so the one pull request) of the bump.
     default: dep-bump/advisories
@@ -52,6 +57,14 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: ${{ runner.temp }}/dep-bump-in
 
+    - if: inputs.token == ''
+      shell: bash
+      env:
+        SECRET: ${{ inputs.token-secret }}
+      run: |
+        echo "::error title=dep-bump::token is empty: ${SECRET:-the secret passed as token} is missing or not readable by this run"
+        exit 1
+
     - uses: actions/checkout@v7
       with:
         token: ${{ inputs.token }}
@@ -69,4 +82,6 @@ runs:
         DB_AUTO_MERGE: ${{ inputs.auto-merge }}
         DB_GIT_NAME: ${{ inputs.git-user-name }}
         DB_GIT_EMAIL: ${{ inputs.git-user-email }}
+        DB_TOKEN_STATE: ${{ inputs.token == '' && 'empty' || (inputs.token == github.token && 'default' || 'ok') }}
+        DB_TOKEN_SECRET: ${{ inputs.token-secret }}
       run: '"$GITHUB_ACTION_PATH/../dep-bump.sh" publish'
