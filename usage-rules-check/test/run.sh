@@ -101,7 +101,7 @@ expect "nothing changed" 0 "offers its callers the same"
 sed -i 's/, do: {:ok, helper(name)}/ do\n    {:ok, helper(name)}\n  end/' lib/acme.ex && commit reformat
 expect "a reformat passes with the reminder" 0 "not checked"
 start
-sed -i 's/helper/other/g; s/def hidden(x)/def hidden(x, _y)/' lib/acme.ex && commit internals
+sed -i 's/helper/other/g; s/def hidden(x), do: x/def hidden(x, 1), do: x\n  def hidden(x, _y), do: x/' lib/acme.ex && commit internals
 expect "private and @doc false functions do not count" 0 "offers its callers the same"
 start
 sed -i 's/one(x), do: x/one(x), do: x\n  def two(x), do: x/' lib/helper.ex && commit helper
