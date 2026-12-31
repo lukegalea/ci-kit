@@ -73,7 +73,9 @@ echo 'defmodule Acme.ExampleTest do end' >test/example_test.exs
 cat >usage-rules.md <<'MD'
 Call `Acme.greet/1`. With Phoenix, use `Acme.Live`, `Acme.Traced` or `Acme.Metered`. Run `mix acme.sync`. See `Acme.ExampleTest` and `Other.Thing`.
 MD
-echo 'A `widget` has a size.' >usage-rules/dsl.md
+cat >usage-rules/dsl.md <<'MD'
+A `widget` has a size.
+MD
 git add . && git commit -qm base
 
 start() { git checkout -q -f main && git checkout -q -B case; }
@@ -178,8 +180,12 @@ expect "no rules at all is an error" 2 "no usage-rules.md"
 start
 sed -i 's/greet(name)/greet(name, opts \\\\ [])/' lib/acme.ex && commit function
 git update-ref refs/remotes/origin/main main
-out="$(GITHUB_EVENT_NAME=push "$check" 2>&1)" && [[ "$out" == *"checked on the pull request"* ]] &&
-  echo "ok   a push run checks the names only" || { echo "FAIL a push run: $out"; failures=$((failures + 1)); }
+if out="$(GITHUB_EVENT_NAME=push "$check" 2>&1)" && [[ "$out" == *"checked on the pull request"* ]]; then
+  echo "ok   a push run checks the names only"
+else
+  echo "FAIL a push run: $out"
+  failures=$((failures + 1))
+fi
 out="$(GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main "$check" 2>&1)"
 if [ $? = 1 ] && [[ "$out" == *"Acme.greet/2"* ]]; then echo "ok   a pull request run compares with its base branch"; else
   echo "FAIL a pull request run: $out"; failures=$((failures + 1)); fi
