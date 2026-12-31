@@ -16,6 +16,8 @@ Small GitHub Actions building blocks for keeping CI fast without letting red cod
   closed by the next green run.
 - **`push-gate`**: a script for a pre-push hook that runs its check against exactly the commits a push sends,
   in a temporary worktree when they are not the clean checked-out commit.
+- **`usage-rules-check`**: a script that fails when a library's code offers its callers something new, or no longer
+  has something, and its `usage-rules.md` does not say so.
 
 ```yaml
 uses: lukegalea/ci-kit/tree-dedupe@v1
@@ -600,6 +602,43 @@ the hook has to be a plain script that receives git's stdin.
 An Elixir build records its project directory, so the application itself compiles again in a temporary worktree
 (its dependencies do not). That is the price of checking a commit that is not checked out.
 
+## usage-rules-check
+
+`usage-rules.md` is what an application's coding agent reads instead of a library's source. Nothing else notices when
+the code moves on without it. `usage-rules-check/check-usage-rules` checks two things, from source text alone (about
+two seconds, nothing compiled):
+
+- **Dead names.** A module or mix task of the library that the rules name must exist.
+- **Unstated changes.** Commits that change what `lib/` offers its callers must also change the rules, or give the
+  reason in a commit message trailer:
+
+  ```text
+  Usage-rules: unchanged, the new option is for this package's own tests
+  ```
+
+  The reason needs three words or more. It counts on the last commit that changes what is offered, or on a later one.
+
+What is offered comes from parsing `lib/` before and after: public modules, functions and callbacks, DSL sections,
+entities and options, Ash actions and attributes, mix task switches, and the texts a caller is refused with. So
+reformatting and internal changes do not count, and a failure lists exactly what changed. Mark a helper module
+`@moduledoc false` and it is not offered. A change of behaviour behind the same surface passes with a reminder: the
+script cannot judge that, a reviewer has to.
+
+It is a plain script, not an action, for the same reason as `push-gate`: copy it into the repository unchanged, run it
+from the pre-push hook, and run the same file in a job that branch protection requires. That job needs the history:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+- run: scripts/check-usage-rules
+```
+
+A base it cannot find is exit 2, never a pass. On events other than a pull request only the dead names are checked.
+
+An application that copies its dependencies' rules into its own `AGENTS.md` has the other half of the problem, and
+`mix usage_rules.sync --check` covers that.
+
 ## How this repository tests itself
 
 `.github/workflows/ci.yml` uses both parts on itself, with the gate pattern above:
@@ -628,6 +667,8 @@ An Elixir build records its project directory, so the application itself compile
   clean HEAD runs in place; a broken branch that is not checked out, a broken commit fetched into a branch, and a
   fix on disk over a broken commit are each refused from a seeded temporary worktree that is removed afterwards;
   several refs check each commit once and fail on any; a deletion checks nothing; a hook's `GIT_DIR` does not leak;
+- `usage-rules` runs `usage-rules-check/test/run.sh`: a small library in a real repository, with changes that must
+  and must not need new rules, dead names, the trailer on the wrong commit, and a base that is missing;
 - `gate`: the only required check;
 - `main-red`: `main-red-issue` on this workflow's own pushes to `main`, tags and dispatches.
 
