@@ -1,5 +1,9 @@
 #!/usr/bin/env elixir
 #
+# SPDX-FileCopyrightText: 2026 Luke Galea
+#
+# SPDX-License-Identifier: MIT
+#
 # check-usage-rules: keep a library's usage-rules.md in step with its code.
 #
 # Usage: check-usage-rules [--base REF] [--allow NAME]... [--list REF]
@@ -45,6 +49,7 @@
 
 defmodule UsageRulesCheck do
   @label "usage-rules"
+  @branching [:if, :unless, :with, :case, :cond]
   @named ~w(attribute argument create read update destroy action calculate count exists first sum list max min avg
             belongs_to has_many has_one many_to_many identity metadata validate_option uuid_primary_key
             uuid_v7_primary_key integer_primary_key create_timestamp update_timestamp trigger schedule
@@ -240,9 +245,10 @@ defmodule UsageRulesCheck do
 
   defp walk({:defimpl, _, _}, _, _), do: []
   defp walk({:__block__, _, list}, parent, all?), do: Enum.flat_map(list, &walk(&1, parent, all?))
-  # A module behind `if Code.ensure_loaded?(...)` is a module all the same.
-  defp walk({kind, _, [_ | rest]}, parent, all?) when kind in [:if, :unless],
-    do: rest |> bodies() |> Enum.flat_map(&walk(&1, parent, all?))
+  # A module behind `if Code.ensure_loaded?(...)`, or `with` or `case`, is a
+  # module all the same.
+  defp walk({kind, _, [_ | _] = args}, parent, all?) when kind in @branching,
+    do: args |> bodies() |> Enum.flat_map(&walk(&1, parent, all?))
 
   defp walk(_, _, _), do: []
 
@@ -258,7 +264,7 @@ defmodule UsageRulesCheck do
             {shown ++ declarations(node, module), false}
           {kind, _, _} when kind in [:defp, :defmacrop, :defguardp] -> {declarations(node, module), false}
           {kind, _, [_ | _]} when kind in [:defmodule, :defprotocol] -> {walk(node, module, all?), hidden?}
-          {kind, _, [_ | rest]} when kind in [:if, :unless] -> {block(bodies(rest), module, public?, all?), hidden?}
+          {kind, _, [_ | _] = args} when kind in @branching -> {block(bodies(args), module, public?, all?), hidden?}
           other -> {declarations(other, module), hidden?}
         end
       end)
@@ -365,11 +371,16 @@ defmodule UsageRulesCheck do
   defp body([[{:do, one} | _]]), do: [one]
   defp body(_), do: []
 
-  # Every branch of an `if` or `unless`.
-  defp bodies([branches | _]) when is_list(branches),
-    do: Enum.flat_map(branches, fn {_, branch} -> body([[do: branch]]) end)
+  # Every branch of an `if`, `unless`, `with`, `case` or `cond`.
+  defp bodies(args) do
+    case List.last(args) do
+      [{:do, _} | _] = branches -> Enum.flat_map(branches, fn {_, branch} -> branch(branch) end)
+      _ -> []
+    end
+  end
 
-  defp bodies(_), do: []
+  defp branch([{:->, _, _} | _] = clauses), do: Enum.flat_map(clauses, fn {:->, _, [_, one]} -> body([[do: one]]) end)
+  defp branch(one), do: body([[do: one]])
 
   defp join(parent, {:__aliases__, _, parts}), do: join(parent, Enum.map_join(parts, ".", &part/1))
   defp join(parent, name) when is_atom(name), do: join(parent, inspect(name))

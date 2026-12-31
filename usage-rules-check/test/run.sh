@@ -44,6 +44,18 @@ if Code.ensure_loaded?(Phoenix) do
   end
 end
 EX
+cat >lib/traced.ex <<'EX'
+with {:module, Tracer} <- Code.ensure_compiled(Tracer) do
+  defmodule Acme.Traced do
+    @moduledoc "Only with a tracer."
+    def trace(x), do: x
+  end
+end
+case Code.ensure_compiled(Meter) do
+  {:module, _} -> defmodule(Acme.Metered, do: def(meter(x), do: x))
+  _ -> nil
+end
+EX
 cat >lib/helper.ex <<'EX'
 defmodule Acme.Helper do
   @moduledoc "Not named by the rules."
@@ -59,7 +71,7 @@ end
 EX
 echo 'defmodule Acme.ExampleTest do end' >test/example_test.exs
 cat >usage-rules.md <<'MD'
-Call `Acme.greet/1`. With Phoenix, use `Acme.Live`. Run `mix acme.sync`. See `Acme.ExampleTest` and `Other.Thing`.
+Call `Acme.greet/1`. With Phoenix, use `Acme.Live`, `Acme.Traced` or `Acme.Metered`. Run `mix acme.sync`. See `Acme.ExampleTest` and `Other.Thing`.
 MD
 echo 'A `widget` has a size.' >usage-rules/dsl.md
 git add . && git commit -qm base
